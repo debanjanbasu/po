@@ -12,6 +12,7 @@ mod shared;
 
 use anyhow::{Result as AnyResult, anyhow, bail};
 use dioxus::prelude::{ReadableExt, *};
+use std::sync::Arc;
 
 use crate::{
     components::{
@@ -193,6 +194,131 @@ pub fn Snapshots() -> Element {
     }
 }
 
+/// Retention policy selector with snapshot count display.
+#[component]
+fn RetentionPolicySelector(
+    retention_busy: Signal<bool>,
+    retention_loading: bool,
+    current_retention: Option<RetentionPolicy>,
+    snapshot_count: usize,
+    mut retention_error: Signal<Option<String>>,
+    retention_load_error: Option<String>,
+    on_change: EventHandler<RetentionPolicy>,
+) -> Element {
+    rsx! {
+        div { class: "flex items-center gap-2",
+            span { class: "flex-1", "Retention" }
+            select {
+                class: "select select-sm w-32",
+                "aria-label": "Snapshot retention",
+                disabled: retention_busy() || retention_loading || current_retention.is_none(),
+                value: match current_retention {
+                    Some(RetentionPolicy::Days30) => "30",
+                    Some(RetentionPolicy::Days90) => "90",
+                    Some(RetentionPolicy::Forever) => "forever",
+                    None => "",
+                },
+                onchange: move |e: Event<FormData>| {
+                    let policy = match e.value().as_str() {
+                        "30" => RetentionPolicy::Days30,
+                        "90" => RetentionPolicy::Days90,
+                        "forever" => RetentionPolicy::Forever,
+                        _ => {
+                            retention_error.set(Some("Select a valid retention policy.".to_string()));
+                            return;
+                        }
+                    };
+                    on_change.call(policy);
+                },
+                if current_retention.is_none() {
+                    option { value: "", disabled: true,
+                        if retention_loading { "Loading..." } else { "Unavailable" }
+                    }
+                }
+                option { value: "30", "30 days" }
+                option { value: "90", "90 days" }
+                option { value: "forever", "Forever" }
+            }
+            if retention_busy() {
+                span { class: "text-base-content/60", "Saving..." }
+            }
+            div {
+                class: "radial-progress text-xs",
+                role: "progressbar",
+                "aria-valuenow": "{snapshot_count}",
+                "aria-valuemax": "{MAX_SNAPSHOTS}",
+                style: "--value:{snapshot_count}; --size:2.2rem; --thickness:3px",
+                "{snapshot_count}"
+            }
+            span { class: "text-base-content/70", "snapshots used" }
+        }
+        if let Some(error) = retention_error() {
+            p { class: "text-error text-xs", "{error}" }
+        } else if let Some(error) = &retention_load_error {
+            p { class: "text-error text-xs", "{error}" }
+        }
+    }
+}
+
+/// Snapshot timeline (newest first) with per-entry restore actions.
+fn snapshot_timeline(
+    entries: Option<&Arc<[SnapshotEntry]>>,
+    loading: bool,
+    load_error: Option<&str>,
+    restoring: bool,
+    pending_restore: Signal<Option<(SyncSurface, u64)>>,
+    on_restore: EventHandler<SnapshotEntry>,
+) -> Element {
+    let now = now_epoch_millis();
+    rsx! {
+        if loading {
+            p { class: "text-base-content/60", "Loading snapshots..." }
+        } else if let Some(error) = &load_error {
+            p { class: "text-error text-xs", "{error}" }
+        } else if entries.as_ref().is_none_or(|list| list.is_empty()) {
+            div { class: "text-center text-base-content/70 py-4", "No snapshots yet" }
+        } else {
+            ul { class: "timeline timeline-vertical timeline-compact timeline-snap-icon",
+                for entry in entries.iter().flat_map(|list| list.iter()).rev().copied() {
+                    li { key: "{entry.timestamp}",
+                        div { class: "timeline-middle",
+                            span { class: "icon-[heroicons--clock] size-3 text-base-content/40" }
+                        }
+                        div { class: "timeline-start text-base-content/60 text-xs",
+                            div { class: "text-base-content",
+                                "{format_local_ymdhm_from_millis(entry.timestamp)}"
+                            }
+                            div { "{format_relative_time_at(now, entry.timestamp)}" }
+                        }
+                        div { class: "timeline-end bg-base-200 rounded-field px-3 py-2 ms-4",
+                            div { class: "flex items-center justify-end gap-2",
+                                span { class: "text-base-content/60", "{format_binary_bytes(entry.size)}" }
+                                if restoring
+                                    && pending_restore().map(|(_, timestamp)| timestamp)
+                                        == Some(entry.timestamp)
+                                {
+                                    span { class: "status status-primary" }
+                                }
+                                button {
+                                    id: "snapshot-restore-{entry.timestamp}",
+                                    class: "btn btn-sm btn-outline",
+                                    disabled: restoring,
+                                    title: "Restore this snapshot",
+                                    onclick: move |_| {
+                                        on_restore.call(entry);
+                                    },
+                                    "Restore"
+                                }
+                            }
+                        }
+                        hr {}
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Collapsible snapshot history with tabs, retention selector, and manual snapshot.
 #[component]
 fn SnapshotHistory(
@@ -325,14 +451,19 @@ fn SnapshotHistory(
     let entries_match_tab = entries_guard
         .as_ref()
         .is_some_and(|(surface, _)| *surface == active_tab());
-    // Hoist into an owned Vec so the read guard drops before the rsx below.
-    let snapshot_entries: Vec<SnapshotEntry> = if entries_loading || !entries_match_tab {
-        Vec::new()
+    // Hoist into an `Arc<[SnapshotEntry]>` so the read guard drops before the
+    // rsx below and the timeline prop compares by pointer, avoiding the
+    // generated `Vec` equality path.
+    let snapshot_entries: Arc<[SnapshotEntry]> = if entries_loading || !entries_match_tab {
+        Arc::<[SnapshotEntry]>::from(Vec::new())
     } else {
         entries_guard
             .as_ref()
             .and_then(|(_, result)| result.as_ref().ok())
-            .map_or_else(Vec::new, Clone::clone)
+            .map_or_else(
+                || Arc::<[SnapshotEntry]>::from(Vec::new()),
+                |list| Arc::<[SnapshotEntry]>::from(list.clone()),
+            )
     };
     let entries_error = entries_guard
         .as_ref()
@@ -346,7 +477,6 @@ fn SnapshotHistory(
         .and_then(|result| result.as_ref().ok())
         .copied();
     let retention_loading = *retention.state().read() == UseResourceState::Pending;
-    let now = now_epoch_millis();
 
     rsx! {
         details { class: "collapse collapse-arrow bg-base-200 rounded-box shadow-md",
@@ -359,74 +489,25 @@ fn SnapshotHistory(
                     " Restore moves this device to the chosen snapshot; the restored state syncs to your other devices."
                 }
 
-                // Retention policy
-                div { class: "flex items-center gap-2",
-                    span { class: "flex-1", "Retention" }
-                    select {
-                        class: "select select-sm w-32",
-                        // The "Retention" text beside it is a plain span, not a
-                        // label, so the control needs its own name.
-                        "aria-label": "Snapshot retention",
-                        disabled: retention_busy() || retention_loading || current_retention.is_none(),
-                        value: match current_retention {
-                            Some(RetentionPolicy::Days30) => "30",
-                            Some(RetentionPolicy::Days90) => "90",
-                            Some(RetentionPolicy::Forever) => "forever",
-                            None => "",
-                        },
-                        onchange: move |e: Event<FormData>| {
-                            let Some(current) = current_retention else {
-                                return;
-                            };
-                            let policy = match e.value().as_str() {
-                                "30" => RetentionPolicy::Days30,
-                                "90" => RetentionPolicy::Days90,
-                                "forever" => RetentionPolicy::Forever,
-                                _ => {
-                                    retention_error
-                                        .set(Some("Select a valid retention policy.".to_string()));
-                                    return;
-                                }
-                            };
-                            if policy == current {
-                                return;
-                            }
-                            if retention_rank(policy) < retention_rank(current) {
-                                pending_policy.set(Some(policy));
-                            } else {
-                                apply_retention_policy(policy, retention_error, retention_busy);
-                            }
-                        },
-                        if current_retention.is_none() {
-                            option { value: "", disabled: true,
-                                if retention_loading {
-                                    "Loading..."
-                                } else {
-                                    "Unavailable"
-                                }
-                            }
+                RetentionPolicySelector {
+                    retention_busy,
+                    retention_loading,
+                    current_retention,
+                    snapshot_count: snapshot_entries.len(),
+                    retention_error,
+                    retention_load_error: retention_guard
+                        .as_ref()
+                        .and_then(|r| r.as_ref().err())
+                        .cloned(),
+                    on_change: move |policy| {
+                        let Some(current) = current_retention else { return; };
+                        if policy == current { return; }
+                        if retention_rank(policy) < retention_rank(current) {
+                            pending_policy.set(Some(policy));
+                        } else {
+                            apply_retention_policy(policy, retention_error, retention_busy);
                         }
-                        option { value: "30", "30 days" }
-                        option { value: "90", "90 days" }
-                        option { value: "forever", "Forever" }
-                    }
-                    if retention_busy() {
-                        span { class: "text-base-content/60", "Saving..." }
-                    }
-                    div {
-                        class: "radial-progress text-xs",
-                        role: "progressbar",
-                        "aria-valuenow": "{snapshot_entries.len()}",
-                        "aria-valuemax": "{MAX_SNAPSHOTS}",
-                        style: "--value:{snapshot_entries.len()}; --size:2.2rem; --thickness:3px",
-                        "{snapshot_entries.len()}"
-                    }
-                    span { class: "text-base-content/70", "snapshots used" }
-                }
-                if let Some(error) = retention_error() {
-                    p { class: "text-error text-xs", "{error}" }
-                } else if let Some(Err(error)) = retention_guard.as_ref() {
-                    p { class: "text-error text-xs", "{error}" }
+                    },
                 }
 
                 // Tabs
@@ -440,54 +521,18 @@ fn SnapshotHistory(
                     }
                 }
 
-                // Snapshot timeline (newest first)
-                if entries_loading || !entries_match_tab {
-                    p { class: "text-base-content/60", "Loading snapshots..." }
-                } else if let Some(error) = &entries_error {
-                    p { class: "text-error text-xs", "{error}" }
-                } else if snapshot_entries.is_empty() {
-                    div { class: "text-center text-base-content/70 py-4", "No snapshots yet" }
-                } else {
-                    ul { class: "timeline timeline-vertical timeline-compact timeline-snap-icon",
-                        for entry in snapshot_entries.iter().rev().cloned() {
-                            li { key: "{entry.timestamp}",
-                                div { class: "timeline-middle",
-                                    span { class: "icon-[heroicons--clock] size-3 text-base-content/40" }
-                                }
-                                div { class: "timeline-start text-base-content/60 text-xs",
-                                    div { class: "text-base-content",
-                                        "{format_local_ymdhm_from_millis(entry.timestamp)}"
-                                    }
-                                    div { "{format_relative_time_at(now, entry.timestamp)}" }
-                                }
-                                div { class: "timeline-end bg-base-200 rounded-field px-3 py-2 ms-4",
-                                    div { class: "flex items-center justify-end gap-2",
-                                        span { class: "text-base-content/60", "{format_binary_bytes(entry.size)}" }
-                                        if restoring()
-                                            && pending_restore().map(|(_, timestamp)| timestamp)
-                                                == Some(entry.timestamp)
-                                        {
-                                            span { class: "status status-primary" }
-                                        }
-                                        button {
-                                            id: "snapshot-restore-{entry.timestamp}",
-                                            class: "btn btn-sm btn-outline",
-                                            disabled: restoring(),
-                                            title: "Restore this snapshot",
-                                            onclick: move |_| {
-                                                restore_success.set(None);
-                                                restore_error.set(None);
-                                                pending_restore.set(Some((active_tab(), entry.timestamp)));
-                                            },
-                                            "Restore"
-                                        }
-                                    }
-                                }
-                                hr {}
-                            }
-                        }
-                    }
-                }
+                {snapshot_timeline(
+                    Some(&snapshot_entries),
+                    entries_loading,
+                    entries_error.as_deref(),
+                    restoring(),
+                    pending_restore,
+                    EventHandler::new(move |entry: SnapshotEntry| {
+                        restore_error.set(None);
+                        restore_success.set(None);
+                        pending_restore.set(Some((active_tab(), entry.timestamp)));
+                    }),
+                )}
 
                 // Restore feedback (adjacent to the list it describes)
                 if let Some(msg) = restore_error() {

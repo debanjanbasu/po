@@ -105,7 +105,7 @@ impl RetentionPolicy {
 }
 
 /// A snapshot history entry.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SnapshotEntry {
     /// Milliseconds since epoch when the snapshot was taken.
     pub timestamp: u64,

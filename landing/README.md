@@ -26,8 +26,9 @@ npm run landing:dev        # http://localhost:4321
 ## Deploy
 
 Hosted on [Cloudflare Pages](https://pages.cloudflare.com) (free tier) with
-**Git integration**. If custom build-watch paths are configured, include
-`landing/**` plus the root `package.json`, `package-lock.json`, and `.nvmrc`.
+**Git integration**. Build watch paths include `landing/**`, `shared/**`, the root
+`package.json`, `package-lock.json`, and `.nvmrc`. Preview deployments are
+restricted with Cloudflare Access.
 
 ### Setup (one-time)
 
@@ -37,8 +38,9 @@ Hosted on [Cloudflare Pages](https://pages.cloudflare.com) (free tier) with
    - **Root directory**: repository root (leave blank/default)
    - **Build command**: `npm run landing:build`
    - **Build output directory**: `landing/dist`
-   - **Node version**: leave `NODE_VERSION` unset; Pages reads root `.nvmrc`
-     (`node` alias) to select the latest release.
+   - **Node version**: set `NODE_VERSION=26` for production and preview. This
+     tracks the current major without pinning an exact release; Cloudflare's
+     `node-build` cannot resolve the `.nvmrc` `node` alias on its own.
 4. Save and deploy
 
 Preview deployments are created automatically for pull requests.

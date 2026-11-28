@@ -6,7 +6,7 @@ use std::borrow::Cow;
 
 use anyhow::{Error, Result};
 use automerge::AutoCommit;
-use autosurgeon::hydrate;
+use autosurgeon::{hydrate, reconcile};
 use bytes::Bytes;
 use tokio::try_join;
 
@@ -18,8 +18,7 @@ use crate::{
     storage::{
         automerge::{
             AutomergeSyncError, from_automerge_async, merge_and_hydrate_with_stale_check,
-            reconcile_then_merge_remote, reconcile_to_automerge_async,
-            reconcile_to_automerge_measured,
+            reconcile_then_merge_remote, reconcile_to_automerge_measured,
         },
         background_errors::{report_nonfatal, spawn_report},
         schema_version::{SchemaVersionError, unpack_versioned},
@@ -196,20 +195,36 @@ pub async fn save_local<T: CrdtModel>(key: &[u8], value: &T) -> Result<()> {
     Ok(())
 }
 
-/// Build the `(doc, marker)` sidecar to commit alongside a snapshot write:
-/// the value decoded from `snapshot` is reconciled *into* `existing_doc`, and
-/// the marker is the hash of `snapshot` — the pair [`live_doc`] trusts.
+/// Build the `(doc, marker)` sidecar for a destructive snapshot replace.
+/// `current_snapshot` is reconciled into `existing_doc` before the restored
+/// `snapshot`; the marker is the restored snapshot's hash — the pair
+/// [`live_doc`] trusts.
 ///
-/// Reconciling into the retained doc (rather than a fresh one) makes removals
-/// real CRDT delete ops, causally after the inserts the doc already merged, so
-/// the next publish drops them on every device. A missing doc reconciles from
-/// empty, which stays correct.
+/// Ordinary mutations write only their snapshot, so the retained doc can be
+/// stale. Reconciling current state first makes its entries part of the
+/// document's causal history; reconciling the restored value second then emits
+/// real deletes for everything the backup omits. Both reconciles share one
+/// in-memory document and one serialization, preserving object identities and
+/// avoiding an intermediate sidecar write. A missing doc starts empty.
 pub async fn reconcile_snapshot_sidecar<T: CrdtModel>(
     existing_doc: Option<Vec<u8>>,
+    current_snapshot: Option<&[u8]>,
     snapshot: &[u8],
 ) -> Result<(Vec<u8>, Vec<u8>)> {
+    let current = current_snapshot.map(decode_snapshot::<T>).transpose()?;
     let value = decode_snapshot::<T>(snapshot)?;
-    let doc = reconcile_to_automerge_async(existing_doc, value).await?;
+    let doc = spawn_blocking(move || {
+        let mut doc = match existing_doc {
+            Some(bytes) => AutoCommit::load(&bytes)?,
+            None => AutoCommit::new(),
+        };
+        if let Some(current) = current {
+            reconcile(&mut doc, &current)?;
+        }
+        reconcile(&mut doc, &value)?;
+        Ok::<_, AutomergeSyncError>(doc.save())
+    })
+    .await??;
     Ok((doc, currentness_marker(snapshot)?))
 }
 
@@ -252,14 +267,14 @@ pub async fn seed_local_doc<T: CrdtModel>(key: &[u8], written: &[u8]) -> Result<
 /// Replace a model's local state wholesale (backup restore / time travel).
 ///
 /// Unlike [`save_local`], this also brings the automerge doc current in the
-/// **same transaction** as the snapshot write. The restored value is
-/// reconciled *into* the existing doc, so entries absent from the backup
-/// become real CRDT deletes that are causally after the inserts the doc
-/// already merged — the next publish merges against the DHT record and the
-/// deletion sticks on every device. Reconciling from a fresh doc instead
-/// would leave two concurrent root maps, and the merge would keep whichever
-/// root wins on `(lamport, actor)` — silently reverting or rewriting the
-/// record.
+/// **same transaction** as the snapshot write. Current local state is first
+/// reconciled into the retained doc, followed by the restored value, so
+/// entries absent from the backup become real CRDT deletes even when the doc
+/// was stale after snapshot-only mutations. The next publish merges those
+/// causally-after deletes against the DHT record instead of resurrecting the
+/// entries. Reconciling from a fresh doc instead would leave two concurrent
+/// root maps, and the merge would keep whichever root wins on
+/// `(lamport, actor)` — silently reverting or rewriting the record.
 ///
 /// Residual behaviour: entries created concurrently on another device that
 /// this doc has never merged still survive the merge — normal CRDT semantics,
@@ -273,8 +288,16 @@ pub async fn replace_local<T: CrdtModel>(key: &[u8], value: &T) -> Result<()> {
     let _guard = lock_store(key).await;
     let snapshot = value.pack()?;
     let table = Table::open(T::TABLE_NAME, DUAL_FORMAT_TABLE_COLS).await?;
-    let existing_doc = table.load_opt(COL_AUTOMERGE, key).await?.map(Into::into);
-    let (doc, marker) = reconcile_snapshot_sidecar::<T>(existing_doc, &snapshot).await?;
+    let (current_snapshot, existing_doc) = try_join!(
+        table.load_opt(COL_SNAPSHOT, key),
+        table.load_opt(COL_AUTOMERGE, key)
+    )?;
+    let (doc, marker) = reconcile_snapshot_sidecar::<T>(
+        existing_doc.map(Into::into),
+        current_snapshot.as_deref(),
+        &snapshot,
+    )
+    .await?;
     table
         .apply_batch(
             &[],

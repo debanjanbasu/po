@@ -14,7 +14,8 @@ use crate::{
         session_flow::retry_pending_contact,
     },
     components::shared::{
-        CenteredPage, FeedbackKind, FormFeedback, RetryButton, format_local_ymdhm_from_millis,
+        AsyncButton, CenteredPage, FeedbackKind, FormFeedback, RetryButton,
+        format_local_ymdhm_from_millis,
     },
     router::Route,
     session::{
@@ -198,19 +199,13 @@ fn PendingContactRow(
                 p { class: "text-base-content/70 truncate", "@{contact.username}" }
                 p { class: "text-xs text-base-content/70", "Conversation setup pending" }
             }
-            button {
+            AsyncButton {
+                label: "Retry",
                 class: "btn btn-sm btn-warning",
-                r#type: "button",
-                // A retry is already queued for some contact: the whole list
-                // stays disabled until it settles, exactly as before.
-                disabled: any_retry_in_flight,
-                onclick: move |_| retry_contact.call(contact.clone()),
-                span { class: "icon-[line-md--rotate-270]" }
-                if is_retrying {
-                    "Retrying..."
-                } else {
-                    "Retry"
-                }
+                busy: is_retrying,
+                disabled: any_retry_in_flight && !is_retrying,
+                icon_class: "icon-[line-md--rotate-270]",
+                onclick: move |()| retry_contact.call(contact.clone()),
             }
             if retry_failed {
                 p { class: "text-error text-xs w-full",
@@ -250,11 +245,106 @@ fn ActiveContactRow(
     }
 }
 
+/// Filter bar for the contact list (All / Active / Pending).
+#[component]
+fn ContactFilterBar(mut filter: Signal<ContactFilter>) -> Element {
+    rsx! {
+        div { class: "filter mb-3",
+            input {
+                r#type: "radio",
+                name: "contact-filter",
+                class: "btn btn-sm filter-reset",
+                "aria-label": "All",
+                checked: filter() == ContactFilter::All,
+                onchange: move |_| filter.set(ContactFilter::All),
+            }
+            input {
+                r#type: "radio",
+                name: "contact-filter",
+                class: "btn btn-sm",
+                "aria-label": "Active",
+                checked: filter() == ContactFilter::Active,
+                onchange: move |_| filter.set(ContactFilter::Active),
+            }
+            input {
+                r#type: "radio",
+                name: "contact-filter",
+                class: "btn btn-sm",
+                "aria-label": "Pending",
+                checked: filter() == ContactFilter::Pending,
+                onchange: move |_| filter.set(ContactFilter::Pending),
+            }
+        }
+    }
+}
+
+/// Loading skeleton for the contact list.
+#[component]
+fn ContactListSkeleton() -> Element {
+    rsx! {
+        div { class: "space-y-1", "aria-hidden": "true",
+            for index in 0_u8..3 {
+                div {
+                    key: "{index}",
+                    class: "flex items-center gap-3 p-3 rounded-field bg-base-200",
+                    div { class: "skeleton w-10 h-10 rounded-full" }
+                    div { class: "flex-1 min-w-0",
+                        p { class: "skeleton skeleton-text truncate", "Loading contacts" }
+                        p { class: "skeleton skeleton-text truncate", "Loading saved chats" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Empty state when no contacts match the filter.
+#[component]
+fn EmptyContacts() -> Element {
+    rsx! {
+        div { class: "text-center py-8 text-base-content/60",
+            p { "No contacts yet." }
+            p { class: "mt-2", "Share your QR code to connect with someone." }
+        }
+    }
+}
+
 /// Main chat page showing contacts list.
+/// Retries a pending conversation setup, fencing the result with the session
+/// epoch so a logout cannot resurrect the busy/error state.
+fn spawn_contact_retry(
+    contact: ChatContact,
+    mut retrying_contact: Signal<Option<Arc<str>>>,
+    mut retry_error_key: Signal<Option<Arc<str>>>,
+) {
+    if retrying_contact.peek().is_some() {
+        return;
+    }
+    let guard = SessionGuard::capture();
+    retry_error_key.set(None);
+    retrying_contact.set(Some(Arc::clone(&contact.dht_key)));
+    spawn_session_scoped(async move {
+        let result = retry_pending_contact(&contact).await;
+        if let Err(error) = &result {
+            report_nonfatal(
+                "chat.chat_list",
+                "Failed to retry conversation setup",
+                error,
+            );
+        }
+        guard.commit(|| {
+            retrying_contact.set(None);
+            if result.is_err() {
+                retry_error_key.set(Some(contact.dht_key));
+            }
+        });
+    });
+}
+
 #[component]
 pub fn ChatList() -> Element {
     let mut show_add = use_signal(|| false);
-    let mut filter = use_signal(ContactFilter::default);
+    let filter = use_signal(ContactFilter::default);
     let mut retrying_contact = use_signal(|| None::<Arc<str>>);
     let mut retry_error_key = use_signal(|| None::<Arc<str>>);
 
@@ -271,28 +361,7 @@ pub fn ChatList() -> Element {
         show_add.set(false);
     });
     let retry_contact = Callback::new(move |contact: ChatContact| {
-        if retrying_contact.peek().is_some() {
-            return;
-        }
-        let guard = SessionGuard::capture();
-        retry_error_key.set(None);
-        retrying_contact.set(Some(Arc::clone(&contact.dht_key)));
-        spawn_session_scoped(async move {
-            let result = retry_pending_contact(&contact).await;
-            if let Err(error) = &result {
-                report_nonfatal(
-                    "chat.chat_list",
-                    "Failed to retry conversation setup",
-                    error,
-                );
-            }
-            guard.commit(|| {
-                retrying_contact.set(None);
-                if result.is_err() {
-                    retry_error_key.set(Some(contact.dht_key));
-                }
-            });
-        });
+        spawn_contact_retry(contact, retrying_contact, retry_error_key);
     });
 
     let contacts_revision = use_model_revision::<ContactList>();
@@ -455,58 +524,14 @@ pub fn ChatList() -> Element {
 
                 PendingInvites {}
 
-                div { class: "filter mb-3",
-                    input {
-                        r#type: "radio",
-                        name: "contact-filter",
-                        class: "btn btn-sm filter-reset",
-                        "aria-label": "All",
-                        checked: filter() == ContactFilter::All,
-                        onchange: move |_| filter.set(ContactFilter::All),
-                    }
-                    input {
-                        r#type: "radio",
-                        name: "contact-filter",
-                        class: "btn btn-sm",
-                        "aria-label": "Active",
-                        checked: filter() == ContactFilter::Active,
-                        onchange: move |_| filter.set(ContactFilter::Active),
-                    }
-                    input {
-                        r#type: "radio",
-                        name: "contact-filter",
-                        class: "btn btn-sm",
-                        "aria-label": "Pending",
-                        checked: filter() == ContactFilter::Pending,
-                        onchange: move |_| filter.set(ContactFilter::Pending),
-                    }
-                }
+                ContactFilterBar { filter }
 
                 if loading() {
                     p { class: "sr-only", role: "status", "Loading saved chats..." }
-                    div { class: "space-y-1", "aria-hidden": "true",
-                        for index in 0_u8..3 {
-                            div {
-                                key: "{index}",
-                                class: "flex items-center gap-3 p-3 rounded-field bg-base-200",
-                                div { class: "skeleton w-10 h-10 rounded-full" }
-                                div { class: "flex-1 min-w-0",
-                                    p { class: "skeleton skeleton-text truncate",
-                                        "Loading contacts"
-                                    }
-                                    p { class: "skeleton skeleton-text truncate",
-                                        "Loading saved chats"
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    ContactListSkeleton {}
                 }
                 if !has_filtered_contacts() && !loading() && error().is_none() {
-                    div { class: "text-center py-8 text-base-content/60",
-                        p { "No contacts yet." }
-                        p { class: "mt-2", "Share your QR code to connect with someone." }
-                    }
+                    EmptyContacts {}
                 } else if has_filtered_contacts() {
                     {
                         let conv_meta = conv_meta_lookup();

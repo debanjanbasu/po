@@ -95,6 +95,43 @@ pub fn OrDividerLink(
     }
 }
 
+/// A button that renders a spinner and disables itself while `busy` is true.
+/// Centralizes the busy/disabled affordance so interaction state can never
+/// drift from the button's appearance. Callers own the async work and flip
+/// `busy` via their phase state.
+#[component]
+pub fn AsyncButton(
+    #[props(default = "")] id: &'static str,
+    #[props(default = "Submit")] label: &'static str,
+    /// Extra utility classes (variant, size, spacing), appended after base.
+    #[props(default = "btn btn-sm")]
+    class: &'static str,
+    #[props(default = false)] busy: bool,
+    #[props(default = false)] disabled: bool,
+    onclick: EventHandler<()>,
+    #[props(default = "")] icon_class: &'static str,
+) -> Element {
+    rsx! {
+        button {
+            id: "{id}",
+            class: "{class}",
+            r#type: "button",
+            disabled: busy || disabled,
+            onclick: move |_| {
+                if !(busy || disabled) {
+                    onclick.call(());
+                }
+            },
+            if busy {
+                span { class: "loading loading-spinner loading-xs", "aria-hidden": "true" }
+            } else if !icon_class.is_empty() {
+                span { class: "{icon_class} size-4", "aria-hidden": "true" }
+            }
+            "{label}"
+        }
+    }
+}
+
 /// The standard ghost "Retry" button: one shape (daisyUI `btn-ghost`) and
 /// always `type="button"`, so every retry affordance reads the same and none
 /// of them can submit a form. Use this instead of raw `button` markup so a

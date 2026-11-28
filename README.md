@@ -40,6 +40,10 @@ cargo install \
 Configure tools in the invoking shell (or CI) directly: for example,
 `NO_DOWNLOADS=1` tells `dx` not to fetch helper tools such as esbuild, and the
 Android chain uses `ANDROID_HOME`/`JAVA_HOME` from the shell.
+Always call the Dioxus CLI as `~/.cargo/bin/dx` (or put `~/.cargo/bin` first on
+`PATH`) — a Homebrew `deno` install shadows `dx` with `/opt/homebrew/bin/dx`,
+which is Deno, not Dioxus.
+
 
 Dioxus and Manganis use the maintained `main` branch of
 `https://github.com/debanjanbasu/dioxus`.
@@ -436,6 +440,7 @@ The annotated source tree below is the project structure map. Use it rather than
 
 ```text
 src/
+  ai/                  # typed intent vocabulary, confidence policy, action dispatcher
   app/                 # shell/startup/router orchestration
   router/              # route enums + nav layout + dock reorder
   components/          # auth, Chat/TOTP, Coming soon AI/Calendar/Calls, settings, shared forms/overlays UI
@@ -459,7 +464,7 @@ scripts/               # build, deployment, icon generation, and CI helpers
 
 ### Coding Policy
 
-See [AGENTS.md](AGENTS.md) for coding policies and workflow standards, including boundary and form-input rules.
+See [AGENTS.md](AGENTS.md) for the execution ruleset and routing matrix; deep binding rules live in `docs/` — [docs/rust-standards.md](docs/rust-standards.md), [docs/tooling.md](docs/tooling.md), [docs/dioxus-forms.md](docs/dioxus-forms.md), plus the boundary rules in AGENTS.md.
 
 ---
 
@@ -487,6 +492,9 @@ their own constant domain key.
 
 ## Deep-Dive Documentation
 
+- [docs/tooling.md](docs/tooling.md)
+- [docs/rust-standards.md](docs/rust-standards.md)
+- [docs/dioxus-forms.md](docs/dioxus-forms.md)
 - [docs/dht-architecture.md](docs/dht-architecture.md)
 - [docs/sync-pipeline.md](docs/sync-pipeline.md)
 - [docs/watch-system.md](docs/watch-system.md)
@@ -496,7 +504,8 @@ their own constant domain key.
 - [docs/ui-conventions.md](docs/ui-conventions.md)
 - [docs/debugging.md](docs/debugging.md)
 - [docs/device-testing.md](docs/device-testing.md)
+- [docs/ai-intent.md](docs/ai-intent.md)
 
 ## Contributing
 
-See [AGENTS.md](AGENTS.md) for coding policy, architecture constraints, and workflow standards.
+See [AGENTS.md](AGENTS.md) for the execution ruleset; the binding coding rules it routes to live in `docs/` (see Deep-Dive Documentation above).

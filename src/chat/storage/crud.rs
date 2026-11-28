@@ -643,6 +643,38 @@ async fn collect_account_deletes(table: &Table, account_id: &str) -> Result<Vec<
     Ok(deletes)
 }
 
+/// Snapshot keys already present in the table, used to skip overwrites when
+/// importing without replace mode.
+async fn existing_snapshot_keys(table: &Table, replace: bool) -> Result<HashSet<Bytes>> {
+    if replace {
+        return Ok(HashSet::new());
+    }
+    Ok(table
+        .raw()
+        .get_keys(COL_SNAPSHOT)
+        .await?
+        .into_iter()
+        .collect())
+}
+
+async fn reconcile_index_sidecar(
+    table: &Table,
+    account_id: &str,
+    snapshot: &[u8],
+) -> Result<(Vec<u8>, Vec<u8>)> {
+    let index_key = account_id.as_bytes();
+    let (current_snapshot, existing_doc) = tokio::try_join!(
+        table.load_opt(COL_SNAPSHOT, index_key),
+        table.load_opt(COL_AUTOMERGE, index_key)
+    )?;
+    reconcile_snapshot_sidecar::<ConversationIndex>(
+        existing_doc.map(Into::into),
+        current_snapshot.as_deref(),
+        snapshot,
+    )
+    .await
+}
+
 pub async fn import_all_raw(
     account_id: &str,
     items: &[(String, Vec<u8>)],
@@ -685,18 +717,15 @@ pub async fn import_all_raw(
         row_guards.push(lock_store(&key).await);
     }
 
-    // Bare account_id key = the ConversationIndex CRDT row. Reconcile the
-    // restored index *into* its retained doc (same mechanism as
-    // `replace_local`) so entries absent from the backup become real CRDT
-    // deletes on the next publish — a fresh-root doc would race the DHT copy
-    // on `(lamport, actor)` and keep one root wholesale. The sidecar is owned
-    // here so the borrows into `stores` stay valid until the batch commits.
+    // Bare account_id key = the ConversationIndex CRDT row. Bring its retained
+    // doc current with the local snapshot before applying the restored index,
+    // so entries absent from the backup become real CRDT deletes even when
+    // ordinary snapshot-only mutations left the sidecar stale. A fresh-root doc
+    // would instead race the DHT copy on `(lamport, actor)` and keep one root
+    // wholesale. The sidecar is owned here so the borrows into `stores` stay
+    // valid until the batch commits.
     let index_sidecar = if let Some(snapshot) = index_snapshot {
-        let existing_doc = table
-            .load_opt(COL_AUTOMERGE, account_id.as_bytes())
-            .await?
-            .map(Into::into);
-        Some(reconcile_snapshot_sidecar::<ConversationIndex>(existing_doc, snapshot).await?)
+        Some(reconcile_index_sidecar(&table, account_id, snapshot).await?)
     } else {
         None
     };
@@ -712,16 +741,7 @@ pub async fn import_all_raw(
         ));
         stores.push((COL_SNAPSHOT, index_key, snapshot));
     }
-    let existing_keys: HashSet<Bytes> = if replace {
-        HashSet::new()
-    } else {
-        table
-            .raw()
-            .get_keys(COL_SNAPSHOT)
-            .await?
-            .into_iter()
-            .collect()
-    };
+    let existing_keys = existing_snapshot_keys(&table, replace).await?;
     let mut written = 0usize;
     for (manifest_key, bytes) in items {
         let key = storage_key(account_id, manifest_key);

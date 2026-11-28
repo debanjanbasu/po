@@ -20,7 +20,7 @@ use crate::{
 };
 use dioxus::prelude::*;
 
-use super::SHOW_ACTIVITY_MODAL;
+use super::{Overlay, open_overlay};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct ActivitySummary {
@@ -354,7 +354,7 @@ pub fn ActivityBar() -> Element {
                     class: "flex items-center gap-2 bg-base-200/80 backdrop-blur-sm rounded-full px-3 py-1 shadow-sm cursor-pointer border border-base-300",
                     title: summary.tooltip,
                     "aria-label": "{activity_label}",
-                    onclick: move |_| *SHOW_ACTIVITY_MODAL.write() = true,
+                    onclick: move |_| open_overlay(Overlay::Activity),
 
                     {network_icon}
 

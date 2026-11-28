@@ -3,10 +3,7 @@
 use dioxus::prelude::*;
 
 use crate::{
-    chat::{
-        hooks::send_from_deep_link,
-        session_flow::{ChatInputError, add_contact},
-    },
+    chat::session_flow::{ChatInputError, add_contact},
     components::{
         ErrorToast,
         overlays::{
@@ -80,9 +77,12 @@ pub fn NavLayout() -> Element {
         claimed_action.set(None);
         if let deep_link::DeepLinkAction::SendMessage { contact, text } = action {
             // Harness-only (`config::e2e::enabled()` gates the link itself):
-            // the send path a surface with no typing channel drives.
-            spawn(async move {
-                send_from_deep_link(contact.as_ref(), text).await;
+            // the send path a surface with no typing channel drives. Routed
+            // through the intent layer so deep-link sends share the dispatch
+            // path with intent-driven sends.
+            crate::ai::dispatch(crate::ai::Intent::SendMessage {
+                to: contact.to_string(),
+                text: text.to_string(),
             });
             return;
         }

@@ -4,8 +4,8 @@ use crate::{
     components::{
         settings::shell::{SettingsCard, SettingsPage},
         shared::{
-            FeedbackKind, FormFeedback, ModalDialog, ThemeDropdown, close_modal_dialog,
-            use_modal_dialog_id,
+            AsyncButton, FeedbackKind, FormFeedback, ModalDialog, ThemeDropdown,
+            close_modal_dialog, use_modal_dialog_id,
         },
     },
     nonfatal,
@@ -20,6 +20,20 @@ use dioxus::prelude::*;
 mod about {
     include!(concat!(env!("OUT_DIR"), "/about_generated.rs"));
 }
+
+/// Interaction state for the account page. A single source of truth replaces
+/// the previous cluster of independent booleans (`logging_out`, `deleting`,
+/// `delete_modal_open`, `cleanup_warning`), so busy/disabled/modal visibility
+/// can never drift apart.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AccountPhase {
+    Idle,
+    LoggingOut,
+    DeleteConfirm,
+    Deleting,
+    CleanupWarning,
+}
+
 /// Account & settings page.
 #[component]
 pub fn Account() -> Element {
@@ -34,13 +48,12 @@ pub fn Account() -> Element {
     };
     let delete_dialog_id = use_modal_dialog_id("delete-account-dialog");
     let cleanup_dialog_id = use_modal_dialog_id("cleanup-warning-dialog");
-    let mut logging_out = use_signal(|| false);
+    let mut phase = use_signal(|| AccountPhase::Idle);
     let mut logout_error = use_signal(|| None::<String>);
-    let mut deleting = use_signal(|| false);
-    let mut delete_modal_open = use_signal(|| false);
-    let mut cleanup_warning = use_signal(|| false);
-    let busy = logging_out() || deleting();
-    let mut close_delete_modal = move || delete_modal_open.set(false);
+
+    let busy = matches!(phase(), AccountPhase::LoggingOut | AccountPhase::Deleting);
+    let delete_modal_open = phase() == AccountPhase::DeleteConfirm;
+    let cleanup_warning = phase() == AccountPhase::CleanupWarning;
 
     rsx! {
         SettingsPage {
@@ -160,20 +173,23 @@ pub fn Account() -> Element {
             if let Some(error) = logout_error() {
                 FormFeedback { kind: FeedbackKind::Error, message: error, class: "text-xs" }
             }
-            button {
+            AsyncButton {
                 id: "account-logout-button",
+                label: "Log out",
                 class: "btn btn-sm btn-error btn-block",
-                disabled: busy,
-                onclick: move |_| async move {
-                    logging_out.set(true);
+                busy: busy,
+                disabled: false,
+                icon_class: "icon-[line-md--log-out]",
+                onclick: move |()| {
+                    phase.set(AccountPhase::LoggingOut);
                     logout_error.set(None);
-                    if let Err(error) = log_out().await {
-                        logout_error.set(Some(format!("Unable to log out: {error}")));
-                    }
-                    logging_out.set(false);
+                    spawn(async move {
+                        if let Err(error) = log_out().await {
+                            logout_error.set(Some(format!("Unable to log out: {error}")));
+                            phase.set(AccountPhase::Idle);
+                        }
+                    });
                 },
-                span { class: "icon-[line-md--log-out]", "aria-hidden": "true" }
-                "Log out"
             }
 
             // ── Danger zone: Delete account ──
@@ -187,7 +203,7 @@ pub fn Account() -> Element {
                     button {
                         class: "btn btn-sm btn-error btn-outline btn-block",
                         disabled: busy,
-                        onclick: move |_| delete_modal_open.set(true),
+                        onclick: move |_| phase.set(AccountPhase::DeleteConfirm),
                         span {
                             class: "icon-[line-md--close-circle-twotone]",
                             "aria-hidden": "true",
@@ -198,13 +214,13 @@ pub fn Account() -> Element {
             }
         }
 
-        if delete_modal_open() {
+        if delete_modal_open {
             ModalDialog {
                 dialog_id: delete_dialog_id.clone(),
                 title: "Delete your account?",
                 title_class: "text-error",
-                close_disabled: deleting(),
-                on_close: move |()| close_delete_modal(),
+                close_disabled: phase() == AccountPhase::Deleting,
+                on_close: move |()| phase.set(AccountPhase::Idle),
 
                 p { class: "py-1",
                     "All local data will be permanently erased. "
@@ -213,13 +229,13 @@ pub fn Account() -> Element {
                 div { class: "modal-action flex gap-2",
                     button {
                         class: "btn btn-sm",
-                        disabled: deleting(),
+                        disabled: phase() == AccountPhase::Deleting,
                         autofocus: true,
                         onclick: {
                             let dialog_id = delete_dialog_id.clone();
                             move |_| {
                                 close_modal_dialog(&dialog_id);
-                                close_delete_modal();
+                                phase.set(AccountPhase::Idle);
                             }
                         },
                         "Cancel"
@@ -227,18 +243,16 @@ pub fn Account() -> Element {
                     button {
                         r#type: "button",
                         class: "btn btn-sm btn-error",
-                        disabled: deleting(),
+                        disabled: phase() == AccountPhase::Deleting,
                         onclick: move |_| {
                             let dialog_id = delete_dialog_id.clone();
                             async move {
                                 let guard = SessionGuard::capture();
                                 close_modal_dialog(&dialog_id);
-                                close_delete_modal();
-                                deleting.set(true);
+                                phase.set(AccountPhase::Deleting);
                                 let failed = delete_current_account().await.is_err();
                                 if failed && guard.is_current() {
-                                    deleting.set(false);
-                                    cleanup_warning.set(true);
+                                    phase.set(AccountPhase::CleanupWarning);
                                 }
                             }
                         },
@@ -247,7 +261,7 @@ pub fn Account() -> Element {
                 }
             }
         }
-        if cleanup_warning() {
+        if cleanup_warning {
             ModalDialog {
                 dialog_id: cleanup_dialog_id,
                 title: "Local cleanup incomplete",
@@ -263,7 +277,7 @@ pub fn Account() -> Element {
                         class: "btn btn-sm btn-warning",
                         onclick: move |_| async move {
                             let guard = SessionGuard::capture();
-                            cleanup_warning.set(false);
+                            phase.set(AccountPhase::Idle);
                             if guard.is_current() {
                                 nonfatal!(
                                     "settings.account",

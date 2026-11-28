@@ -19,6 +19,13 @@ use dioxus::prelude::*;
 
 #[component]
 pub fn Profile() -> Element {
+    // Interaction state for the save flow.
+    #[derive(Clone, PartialEq, Eq)]
+    enum SavePhase {
+        Idle,
+        Saving,
+        Failed(String),
+    }
     let nav = use_navigator();
     let username_memo = use_memo(|| {
         SESSION
@@ -40,8 +47,7 @@ pub fn Profile() -> Element {
         input_to_yyyymmdd(v).map_or(Some("Date of birth is required"), validate_dob)
     });
     let mut confirmed = use_signal(|| dob_yyyymmdd != 0);
-    let mut saving = use_signal(|| false);
-    let mut save_error = use_signal(|| None::<String>);
+    let mut save_phase = use_signal(|| SavePhase::Idle);
     let mut dob_conflict = use_signal(|| false);
 
     let mut observed_dob = use_signal(|| Some(dob_yyyymmdd));
@@ -86,7 +92,7 @@ pub fn Profile() -> Element {
             // ── Date of Birth ──
             SettingsCard {
                 li { class: "list-row",
-                    fieldset { class: "fieldset list-col-grow", disabled: saving(),
+                    fieldset { class: "fieldset list-col-grow", disabled: matches!(save_phase(), SavePhase::Saving),
                         legend { class: "fieldset-legend", "Date of Birth" }
                         {render_validated_date(
                             &dob,
@@ -104,11 +110,11 @@ pub fn Profile() -> Element {
                                     class: "checkbox checkbox-xs",
                                     required: true,
                                     checked: confirmed,
-                                    disabled: !(dob.is_valid)() || saving(),
+                                    disabled: !(dob.is_valid)() || matches!(save_phase(), SavePhase::Saving),
                                     oninput: move |ev| {
                                         let checked = ev.checked();
                                         confirmed.set(checked);
-                                        if !checked || saving() {
+                                        if !checked || matches!(save_phase(), SavePhase::Saving) {
                                             return;
                                         }
                                         let Some(dob_value) = input_to_yyyymmdd(&(dob.value)())
@@ -117,8 +123,8 @@ pub fn Profile() -> Element {
                                             return;
                                         };
 
-                                        save_error.set(None);
-                                        saving.set(true);
+                                        save_phase.set(SavePhase::Idle);
+                                        save_phase.set(SavePhase::Saving);
 
                                         let uname = username.clone();
                                         let guard = SessionGuard::capture();
@@ -129,7 +135,7 @@ pub fn Profile() -> Element {
                                                         return;
                                                     }
                                                     // user::update_dob already mutates SESSION via mutate_user
-                                                    saving.set(false);
+                                                    save_phase.set(SavePhase::Idle);
                                                     nav.replace(Route::Account);
                                                 }
                                                 Err(e) => {
@@ -137,8 +143,7 @@ pub fn Profile() -> Element {
                                                         return;
                                                     }
                                                     confirmed.set(false);
-                                                    saving.set(false);
-                                                    save_error.set(Some(format!("Failed to save: {e}")));
+                                                    save_phase.set(SavePhase::Failed(format!("Failed to save: {e}")));
                                                     report_nonfatal(
                                                         "settings.profile",
                                                         "Failed to persist DOB update",
@@ -152,7 +157,7 @@ pub fn Profile() -> Element {
                                 "I confirm this is my true date of birth"
                             }
                             p { class: "validator-hint", "Please confirm" }
-                            if let Some(err) = save_error.read().as_ref() {
+                            if let SavePhase::Failed(err) = save_phase() {
                                 p { class: "text-error mt-1", "{err}" }
                             }
                         }

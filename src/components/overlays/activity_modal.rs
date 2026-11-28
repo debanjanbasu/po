@@ -20,16 +20,17 @@ use dioxus::prelude::*;
 use tokio::join;
 
 use super::{
-    SHOW_ACTIVITY_MODAL,
+    ACTIVE_OVERLAY, Overlay,
     activity_bar::{classify_network, pairing_banner_text, share_sync_banner},
     activity_panels::{ActivityStats, BackgroundErrorsPanel, BackgroundTasks},
     activity_timeline_row::{DeadLetterTimelineRow, PendingTimelineRow},
+    close_overlay,
 };
 
 #[component]
 pub fn ActivityModal() -> Element {
     let dialog_id = use_modal_dialog_id("activity-modal");
-    let modal_open = use_memo(|| *SHOW_ACTIVITY_MODAL.read());
+    let modal_open = use_memo(|| ACTIVE_OVERLAY.read().as_ref() == Some(&Overlay::Activity));
     let queue_data = use_resource(move || {
         let open = modal_open();
         if open {
@@ -129,7 +130,7 @@ pub fn ActivityModal() -> Element {
             show_close_button: true,
             close_button_autofocus: true,
             close_button_label: "Close activity status",
-            on_close: move |()| *SHOW_ACTIVITY_MODAL.write() = false,
+            on_close: move |()| close_overlay(),
 
             ActivityStats {
                 network_icon,

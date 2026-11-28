@@ -19,4 +19,24 @@ pub use activity_modal::ActivityModal;
 pub use error_toast::ErrorToast;
 pub use post_register::PostRegister;
 
-pub(super) static SHOW_ACTIVITY_MODAL: GlobalSignal<bool> = Signal::global(|| false);
+/// Typed overlay currently presented on top of the app shell.
+///
+/// Replaces the previous `SHOW_ACTIVITY_MODAL: bool` with an extensible enum so
+/// additional overlays (toasts, confirmations) can share one presentation stack
+/// instead of each owning its own boolean signal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Overlay {
+    Activity,
+}
+
+pub static ACTIVE_OVERLAY: GlobalSignal<Option<Overlay>> = Signal::global(|| None);
+
+/// Present `overlay` on top of the app shell.
+pub fn open_overlay(overlay: Overlay) {
+    *ACTIVE_OVERLAY.write() = Some(overlay);
+}
+
+/// Dismiss whatever overlay is currently presented.
+pub fn close_overlay() {
+    *ACTIVE_OVERLAY.write() = None;
+}

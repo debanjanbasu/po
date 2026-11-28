@@ -262,7 +262,7 @@ fn RetentionPolicySelector(
 
 /// Snapshot timeline (newest first) with per-entry restore actions.
 fn snapshot_timeline(
-    entries: Option<&Arc<[SnapshotEntry]>>,
+    entries: Option<&[SnapshotEntry]>,
     loading: bool,
     load_error: Option<&str>,
     restoring: bool,
@@ -279,7 +279,7 @@ fn snapshot_timeline(
             div { class: "text-center text-base-content/70 py-4", "No snapshots yet" }
         } else {
             ul { class: "timeline timeline-vertical timeline-compact timeline-snap-icon",
-                for entry in entries.iter().flat_map(|list| list.iter()).rev().copied() {
+                for entry in entries.into_iter().flatten().rev().copied() {
                     li { key: "{entry.timestamp}",
                         div { class: "timeline-middle",
                             span { class: "icon-[heroicons--clock] size-3 text-base-content/40" }

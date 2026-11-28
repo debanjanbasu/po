@@ -396,3 +396,7 @@ rsx! {
     }
 }
 ```
+
+## Forms
+
+All validated inputs MUST use the shared form patterns in `components::shared::form` (hook-first `FormFieldHandle` + render functions). See [dioxus-forms.md](dioxus-forms.md) for the full API.

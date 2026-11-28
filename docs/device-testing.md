@@ -20,7 +20,7 @@ Prove, on real hardware, the flows that are *only* real on hardware:
   background/foreground) do not wedge that convergence.
 
 Non-goals: replacing the build verification in [README.md § Build Verification](../README.md#build-verification),
-adding a test suite to the repo (the [verification policy](../AGENTS.md) forbids that
+adding a test suite to the repo (the [verification policy](rust-standards.md#verification-policy) forbids that
 pre-release), or hardware in CI — no hosted runner has the devices. `web` is the
 exception and runs in CI: it needs no hardware, so `e2e.yml` puts the whole scenario
 catalog through it (currently dispatch-only, fail-closed; two consecutive green main
@@ -809,8 +809,9 @@ away from xtool's cert). Do not start here.
   start — *"Unsupported class file major version"*). Repair: `node scripts/dx-setup.ts
   --yes`, then confirm a fresh shell reports an in-window JDK.
 * **`dx` shadowing.** `command -v dx` must resolve to `~/.cargo/bin/dx` (the revision
-  `Cargo.lock` pins); a brew-installed `dx` earlier in `PATH` builds with a different CLI,
-  and `dx-setup.ts` warns when it sees exactly that.
+  `Cargo.lock` pins); `/opt/homebrew/bin/dx` is Homebrew **Deno's** binary, not the
+  Dioxus CLI, and fails with "Unable to choose binary for build". `dx-setup.ts`
+  now prepends `~/.cargo/bin` to `PATH` so the correct CLI always wins.
 * **Bundle-id namespacing** on iOS (`XTL-<team>.com.debanjanbasu.po`) — always resolve
   the installed id via `devicectl device info apps` before launching; never hardcode.
 * **macOS window restoration.** An uncleanly killed macOS instance left macOS holding a

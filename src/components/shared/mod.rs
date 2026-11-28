@@ -23,7 +23,9 @@ pub use page_not_found::PageNotFound;
 pub use qr_acquire_buttons::QrAcquireButtons;
 pub use qr_scanner_overlay::QrScannerOverlay;
 pub use qr_share_card::QrShareCard;
-pub use shared_widgets::{CenteredPage, OrDividerLink, RetryButton, Spinner, SpinnerSize};
+pub use shared_widgets::{
+    AsyncButton, CenteredPage, OrDividerLink, RetryButton, Spinner, SpinnerSize,
+};
 pub use size_format::{format_binary_bytes, format_compact_count};
 pub use theme_dropdown::ThemeDropdown;
 pub use time_format::{

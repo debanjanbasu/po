@@ -5,6 +5,7 @@
 
 //! Application entry point. Boots the Dioxus runtime and global state.
 
+pub mod ai;
 mod app;
 mod chat;
 mod components;

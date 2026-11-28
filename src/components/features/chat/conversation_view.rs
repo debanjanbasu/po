@@ -178,6 +178,22 @@ fn MessageComposer(
     }
 }
 
+/// Screen header: back button + title.
+#[component]
+fn ConversationHeader() -> Element {
+    rsx! {
+        div { class: "flex items-center gap-3 mb-3",
+            Link {
+                class: "btn btn-sm btn-ghost btn-circle",
+                to: Route::Chat,
+                aria_label: "Back to chats",
+                span { class: "icon-[heroicons--arrow-left]", "aria-hidden": "true" }
+            }
+            h1 { class: "flex-1", "Chat" }
+        }
+    }
+}
+
 #[component]
 pub fn ConversationView(conversation_key: String) -> Element {
     let mut input_text = use_signal(String::new);
@@ -287,15 +303,7 @@ pub fn ConversationView(conversation_key: String) -> Element {
             // desktop.
             width: "max-w-2xl",
             div { class: "w-full max-w-2xl min-h-0 flex flex-col h-full",
-                div { class: "flex items-center gap-3 mb-3",
-                    Link {
-                        class: "btn btn-sm btn-ghost btn-circle",
-                        to: Route::Chat,
-                        aria_label: "Back to chats",
-                        span { class: "icon-[heroicons--arrow-left]", "aria-hidden": "true" }
-                    }
-                    h1 { class: "flex-1", "Chat" }
-                }
+                ConversationHeader {}
 
                 // Messages area. `flex-col-reverse` with newest-first DOM order
                 // makes the browser pin scroll to the bottom natively (scroll

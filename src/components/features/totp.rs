@@ -334,7 +334,7 @@ fn AccountTotp() -> Element {
 
             if let Some(Ok(tokens)) = token_load.read().as_ref() {
                 if tokens.is_empty() {
-                    if !loading() {
+                    if !loading() && !mutating() {
                         div { id: "totp-empty-state", class: "text-center py-8 text-base-content/60",
                             p { "No TOTP tokens added yet." }
                             p { class: "mt-2", "Scan a QR code to get started." }

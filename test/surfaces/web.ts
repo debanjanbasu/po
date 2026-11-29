@@ -718,7 +718,29 @@ export class WebSurface {
       label: 'DOB confirmation checkbox',
       timeoutMs,
     });
-    await confirm.check();
+    // A plain `click()`, and only after the app has cleared the box.
+    //
+    // The confirmation starts CHECKED for a profile whose DOB is already
+    // committed (`confirmed = dob_yyyymmdd != 0`, settings/profile.rs), and the
+    // app clears it only once the edited value differs from the committed one
+    // (the effect in the same file). So:
+    //  - `check()` and `setChecked(true)` both assert the element is *still*
+    //    checked after the click (Playwright documents that post-condition for
+    //    both). The save navigates back to the Account page the moment it
+    //    lands (`nav.replace(Route::Account)`), detaching the checkbox
+    //    mid-assertion — the save succeeds, the assertion fails.
+    //  - `setChecked(true)` can also silently no-op when the box is already
+    //    checked: it returns immediately, no input event fires, nothing saves.
+    //  - a bare `click()` toggles, so clicking a still-checked box would
+    //    *uncheck* it and never save.
+    // Waiting for the app to clear the box first makes the click an
+    // unchecked→checked toggle, and `click()` has no "ensure checked"
+    // post-condition to trip over the detached element.
+    await waitFor(async () => ((await confirm.isChecked()) ? null : 'cleared'), {
+      label: 'DOB confirmation cleared by the edit',
+      timeoutMs,
+    });
+    await confirm.click();
     // The app navigates back to the Account page once the save lands.
     await waitFor(async () => ((await page.locator('input[type="date"]').count()) === 0 ? 'saved' : null), {
       label: 'DOB save to complete',

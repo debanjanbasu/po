@@ -1,0 +1,33 @@
+# Fails a pull request that introduces a known-vulnerable dependency.
+#
+# Dependabot opens the upgrade PRs and this workflow gates them: a PR that
+# bumps a package to a version with a published advisory fails here instead of
+# reaching the branch-protection checks. It only reviews the dependency
+# changes in the PR diff, so it stays fast and needs no build.
+#
+# `pull-requests: write` is the narrow permission the action needs to read the
+# PR's dependency diff and annotate the review.
+name: Dependency review
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  dependency-review:
+    name: Dependency review
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Review dependency changes
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: moderate

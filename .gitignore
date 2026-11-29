@@ -37,3 +37,8 @@ native/android/**/.gradle/
 # Tandem e2e run evidence (logs, screenshots, result.json)
 /test/runs/
 
+# Local agent/tool configuration and repository-analysis scratch output
+/.omp/
+/opencode.json
+/graphify-out/
+

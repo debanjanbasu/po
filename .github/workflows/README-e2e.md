@@ -115,19 +115,30 @@ then fails the build on. That is a transient condition of GitHub's shared IP, no
 defect in the project, so the job now caches the Gradle tree (`gradle/actions/setup-gradle`)
 and retries the APK build with a backoff.
 
-**The catalog script is POSIX shell, not bash.** `android-emulator-runner` runs the
-job's `script:` block with `/usr/bin/sh` (dash). A bash herestring (`<<<`) is parsed
-there as a *here-document*, which swallows the rest of the script — so the job died
-with `Syntax error: end of file unexpected (expecting "}")` before it ran a single
-scenario, even though the emulator had booted and the APK was built. The web job's copy
-of the same loop is a `run:` step, which GitHub runs with bash on Linux, so it was
-unaffected and the trap stayed invisible until the android job ran it.
+**The catalog script is one line, and it lives in a file.** `android-emulator-runner`
+splits its `script:` input into one `sh -c` call per **line** (its own `parseScript`),
+so a multi-line shell block there is shredded into fragments: a `|| {` on one line and
+its `}` on another become two independent commands, and the job dies with
+`Syntax error: end of file unexpected (expecting "}")` — after the emulator booted and
+the APK was built, but before it ran a single scenario. The web job's copy of the same
+loop is a `run:` step, which GitHub runs as one bash script, so it was unaffected and
+the trap stayed invisible until the android job ran it.
 
-The fix is a temp file and a redirect, not a pipe: POSIX shells do not propagate a
-subshell's variable assignments back to the parent, so `printf … | while …` would leave
-the failed-scenario list empty and the job would pass *with* failures in it. The script
-is checked under dash for all three paths — smoke failure skips the remainder, a
-mid-catalog failure is collected, and all-pass exits 0.
+So the android job's `script:` is one line, `bash scripts/ci-android-catalog.sh`, and
+the logic lives in that file — which is also where it can be tested. The script is
+POSIX shell, because the action runs it with `/usr/bin/sh` (dash), where a bash
+herestring (`<<<`) is parsed as a here-document and swallows the rest of the script.
+
+Two details in it are load-bearing:
+
+* A temp file and a redirect, not a pipe: POSIX shells do not propagate a subshell's
+  variable assignments back to the parent, so `printf … | while …` would leave the
+  failed-scenario list empty and the job would pass *with* failures in it.
+* `ANDROID_SERIAL` is set by the action to the emulator it owns, so the harness
+  targets that emulator instead of spawning one behind the action's back.
+
+The script is checked under dash for all four paths — a mid-catalog failure, smoke
+failure skipping the remainder, all-pass, and an empty catalog.
 
 ## Verified locally (2026-11-08) — the web catalog
 

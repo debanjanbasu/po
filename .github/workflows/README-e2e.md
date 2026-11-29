@@ -97,7 +97,7 @@ scenario runs once in the remaining partition. A smoke failure skips the remaind
 remaining partition collects its scenario failures before failing the job. There are no
 parallel emulators or duplicated scenario runs.
 
-### Two traps the x86_64 move exposed
+### Three traps the x86_64 move exposed
 
 **The `dx` CLI cache key needs the architecture, not just the OS.** The three jobs run on
 three architectures (ARM64 web, Apple silicon, x86_64 android). The cache key was
@@ -114,6 +114,20 @@ which Gradle reports as `Repository Google is disabled due to earlier error belo
 then fails the build on. That is a transient condition of GitHub's shared IP, not a
 defect in the project, so the job now caches the Gradle tree (`gradle/actions/setup-gradle`)
 and retries the APK build with a backoff.
+
+**The catalog script is POSIX shell, not bash.** `android-emulator-runner` runs the
+job's `script:` block with `/usr/bin/sh` (dash). A bash herestring (`<<<`) is parsed
+there as a *here-document*, which swallows the rest of the script — so the job died
+with `Syntax error: end of file unexpected (expecting "}")` before it ran a single
+scenario, even though the emulator had booted and the APK was built. The web job's copy
+of the same loop is a `run:` step, which GitHub runs with bash on Linux, so it was
+unaffected and the trap stayed invisible until the android job ran it.
+
+The fix is a temp file and a redirect, not a pipe: POSIX shells do not propagate a
+subshell's variable assignments back to the parent, so `printf … | while …` would leave
+the failed-scenario list empty and the job would pass *with* failures in it. The script
+is checked under dash for all three paths — smoke failure skips the remainder, a
+mid-catalog failure is collected, and all-pass exits 0.
 
 ## Verified locally (2026-11-08) — the web catalog
 

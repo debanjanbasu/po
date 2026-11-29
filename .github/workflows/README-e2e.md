@@ -97,6 +97,24 @@ scenario runs once in the remaining partition. A smoke failure skips the remaind
 remaining partition collects its scenario failures before failing the job. There are no
 parallel emulators or duplicated scenario runs.
 
+### Two traps the x86_64 move exposed
+
+**The `dx` CLI cache key needs the architecture, not just the OS.** The three jobs run on
+three architectures (ARM64 web, Apple silicon, x86_64 android). The cache key was
+`dx-${{ runner.os }}-…`, so the web job's ARM64 `dx` binary was restored into the x86_64
+android job and died with `cannot execute binary file: Exec format error` — the job
+failed *before the emulator ever started*, which reads like an Android problem and is
+not one. The key now folds in `runner.arch`, and `scripts/ci-setup-dx.sh` guards its
+version probe, so a foreign-architecture binary is reported and reinstalled instead of
+killing the step under `set -e`.
+
+**Maven Central rate-limits the shared runner IPs.** The first cold x86_64 run fetched
+the whole Gradle dependency tree from scratch and got 33 HTTP 429 "Too Many Requests",
+which Gradle reports as `Repository Google is disabled due to earlier error below` and
+then fails the build on. That is a transient condition of GitHub's shared IP, not a
+defect in the project, so the job now caches the Gradle tree (`gradle/actions/setup-gradle`)
+and retries the APK build with a backoff.
+
 ## Verified locally (2026-11-08) — the web catalog
 
 The `web` job's catalog is the registry's, one process per scenario: its step asks the

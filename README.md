@@ -244,6 +244,10 @@ ruleset's strict required-status-check policy gives the same "never break
 `main`" guarantee by re-running the checks against the latest `main` before
 merging.
 
+Tags have their own ruleset: a tag may be created but never updated or
+deleted, so a published release tag is immutable. The release workflow's
+`v*` tag trigger is unaffected.
+
 Use `cargo fmt --all -- --check` for a non-mutating formatting check. The locked
 `dx fmt --check` implementation can rewrite source before reporting its result.
 

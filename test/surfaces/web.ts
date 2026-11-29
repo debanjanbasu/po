@@ -468,9 +468,20 @@ export class WebSurface {
     // The deep link is the card's copy payload; the "Copy" button is the only
     // DOM control that exposes it (the QR image itself is opaque).
     await page.getByRole('button', { name: 'Copy identity to clipboard' }).click();
+    // `page.evaluate` has no default timeout and `waitFor` only checks its
+    // deadline *after* the probe resolves, so an unsettling clipboard read
+    // (permission prompt, hung renderer) would hang the whole run forever.
+    // Race it against the remaining budget inside the probe.
+    const clipDeadline = Date.now() + timeoutMs;
     const deepLink = await waitFor(async () => {
-      const text = await page.evaluate(() => navigator.clipboard.readText());
-      return text.includes('data=') ? text : null;
+      const read = page.evaluate(() => navigator.clipboard.readText());
+      const left = clipDeadline - Date.now();
+      if (left <= 0) return null;
+      const text = await Promise.race([
+        read,
+        sleep(left).then(() => null as string | null),
+      ]);
+      return text !== null && text.includes('data=') ? text : null;
     }, { label: 'pairing deep link on the clipboard', timeoutMs });
     return { pin, deepLink };
   }

@@ -467,47 +467,16 @@ jobs:
           # all of its failures together. One process per scenario keeps account,
           # app, and Veilid state isolated just as it does in the web catalog.
           #
-          # POSIX shell, not bash: `android-emulator-runner` runs this block
-          # with `/usr/bin/sh` (dash), and a bash herestring (`<<<`) is parsed
-          # there as a here-document — which swallows the rest of the script
-          # and fails it with "Syntax error: end of file unexpected". The web
-          # job's copy of this loop is a `run:` step, which GitHub runs with
-          # bash on Linux, so it is unaffected.
-          script: |
-            scenarios=$(node test/run.ts --list --names --surfaces android) || {
-              echo "::error::the harness could not list the Android catalog"
-              exit 1
-            }
-            if [ -z "$scenarios" ]; then
-              echo "::error::the registry named no Android scenario"
-              exit 1
-            fi
-            if ! printf '%s\n' "$scenarios" | grep -Fxq -- smoke; then
-              echo "::error::the Android catalog has no smoke fail-fast scenario"
-              exit 1
-            fi
-            echo "Android catalog: $scenarios"
-            echo "::group::fail-fast partition: smoke"
-            node test/run.ts --scenario smoke --surfaces android || exit 1
-            echo "::endgroup::"
-            failed=""
-            # A file, not a pipe: `printf … | while …` runs the loop in a
-            # subshell, and POSIX shells do not propagate a subshell's
-            # variable assignments back to the parent — the `failed` list would
-            # always read empty and the job would pass with failures in it.
-            catalog=$(mktemp)
-            printf '%s\n' "$scenarios" > "$catalog"
-            while read -r scenario; do
-              [ "$scenario" != smoke ] || continue
-              echo "::group::remaining partition: $scenario"
-              node test/run.ts --scenario "$scenario" --surfaces android || failed="$failed $scenario"
-              echo "::endgroup::"
-            done < "$catalog"
-            rm -f "$catalog"
-            if [ -n "$failed" ]; then
-              echo "::error::remaining-partition scenarios that failed:$failed"
-              exit 1
-            fi
+          # ONE line, and it calls a script file. `android-emulator-runner`
+          # splits its `script:` input into one `sh -c` call per LINE (its own
+          # `parseScript`), so a multi-line shell block here is shredded into
+          # fragments — a `|| {` on one line and its `}` on another become two
+          # independent commands, and the job dies with "Syntax error: end of
+          # file unexpected (expecting \"}\")" before it runs a single scenario.
+          # The script is POSIX shell, because the action runs it with
+          # `/usr/bin/sh` (dash), where a bash herestring (`<<<`) is parsed as a
+          # here-document and swallows the rest of the script.
+          script: bash scripts/ci-android-catalog.sh
 
       - name: Upload evidence
         if: always()

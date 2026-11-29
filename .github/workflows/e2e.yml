@@ -353,6 +353,17 @@ jobs:
           key: e2e-android
           cache-all-crates: true
 
+      # Cache the Gradle dependency tree. Without it every Android run fetches
+      # the whole tree from Maven Central, and GitHub's shared runner IPs get
+      # rate-limited by it — the first x86_64 run here died with 33 HTTP 429
+      # "Too Many Requests" and "Repository Google is disabled due to earlier
+      # error below". A warm cache turns that cold fetch into a handful of
+      # requests for whatever changed.
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@a25717c46c9c0bc327e7f9e4bfaf0703031664e8 # v6.4.1
+        with:
+          cache-read-only: false
+
       - name: Install Android C build dependencies
         run: |
           sudo apt-get update
@@ -404,7 +415,26 @@ jobs:
         # against the debug build's 952 MB uncompressed, which does not fit on the
         # emulator's /data. The surface looks for the release path first, so a
         # debug build here would be both wrong and ignored.
-        run: dx build --release --features e2e-seams --platform android --target x86_64-linux-android
+        #
+        # Retried: the first Gradle fetch on a cold runner can be rate-limited
+        # by Maven Central (HTTP 429 "Too Many Requests"), which Gradle reports
+        # as "Repository … is disabled due to earlier error below" and then
+        # fails the whole build. That is a transient condition of the shared
+        # runner IP, not a defect in the project, so back off and try again —
+        # the second attempt usually lands (and the cache above means most
+        # runs never get here cold).
+        run: |
+          for attempt in 1 2 3; do
+            if dx build --release --features e2e-seams --platform android --target x86_64-linux-android; then
+              exit 0
+            fi
+            if [ "$attempt" = 3 ]; then
+              echo "::error::the android APK build failed after 3 attempts"
+              exit 1
+            fi
+            echo "::warning::the android APK build failed (attempt $attempt); retrying in 60s"
+            sleep 60
+          done
 
       - name: Boot one emulator and run the Android catalog in two serial partitions
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0

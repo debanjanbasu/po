@@ -24,6 +24,16 @@
 
 set -uo pipefail
 
+# Per-scenario wall-clock bound. The harness's own waits are already bounded
+# (120 s per marker), but an `adb install` retry or a wedged transport can
+# burn much longer, and one stuck scenario would otherwise consume the whole
+# job budget (240 min) with no report of which scenario hung.
+#
+# 10 minutes is comfortably above the slowest observed scenario (the S18 LAN
+# wait alone is 120 s) and far below the job budget, so a hang shows up as a
+# named failure instead of a timeout with no diagnosis.
+SCENARIO_TIMEOUT="${SCENARIO_TIMEOUT:-600}"
+
 scenarios=$(node test/run.ts --list --names --surfaces android) || {
   echo "::error::the harness could not list the Android catalog"
   exit 1
@@ -39,7 +49,7 @@ fi
 
 echo "Android catalog: $scenarios"
 echo "::group::fail-fast partition: smoke"
-node test/run.ts --scenario smoke --surfaces android || exit 1
+timeout "$SCENARIO_TIMEOUT" node test/run.ts --scenario smoke --surfaces android || exit 1
 echo "::endgroup::"
 
 failed=""
@@ -52,7 +62,7 @@ printf '%s\n' "$scenarios" > "$catalog"
 while read -r scenario; do
   [ "$scenario" != smoke ] || continue
   echo "::group::remaining partition: $scenario"
-  node test/run.ts --scenario "$scenario" --surfaces android || failed="$failed $scenario"
+  timeout "$SCENARIO_TIMEOUT" node test/run.ts --scenario "$scenario" --surfaces android || failed="$failed $scenario"
   echo "::endgroup::"
 done < "$catalog"
 rm -f "$catalog"

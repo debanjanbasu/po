@@ -123,8 +123,38 @@ pairing payload, PIN and password from their launch environment (`PO_E2E_PAIR_*`
 | Job | Runner | State | What to fix before trusting it |
 |---|---|---|---|
 | `web` | ARM64 Ubuntu (see the workflow) | green on the runner — run [46243446159](https://github.com/debanjanbasu/po/actions/runs/46243446159), 2026-11-29, all 18 web scenarios — and locally the same day | Nothing in the job itself. Before it gates PRs it must meet the exact criterion above: two consecutive `workflow_dispatch` runs on `main` with this job green |
-| `apple` | ARM64 macOS/Xcode image (see the workflow) | green on the runner for `S1` on `web` + `macos` + `ios-sim` (same run) | The simulator is launched and then idled — `S1` pairs `web` ↔ `macos` only, one joiner per run (test/README.md § one joiner per run) — and the `S18` LAN-locality step came after that run, so a windowless runner has not exercised it. A headless `simctl` boot and the `iPhone 18 Pro` device name are confirmed by the green `S1` |
+| `apple` | ARM64 macOS/Xcode image (see the workflow) | green on the runner for `S1` on `web` + `macos` + `ios-sim` — run [46243446159](https://github.com/debanjanbasu/po/actions/runs/46243446159), 2026-11-29: every step passed except the S18 LAN step (see below) | The `S18` LAN-locality step is the one that does not survive a windowless runner: see the note under [Per job](#per-job). Everything else in that run — both app builds, the macOS + iOS-simulator pairing — was green |
 | `android` | x86_64 Ubuntu (see the workflow) | the local surface passes the full 19-scenario catalog on this machine's arm64 AVD; the CI job is retargeted at x86_64 and not yet dispatched since | The x86_64 rewrite as a whole, and `adb`/`input text` against a *headless* AVD. The job needs `/dev/kvm` and checks for it up front — without it the AVD would run under full QEMU emulation |
+
+### `S18` does not survive a windowless runner
+
+`S18` (LAN locality) is the one scenario whose precondition the CI runner does not meet.
+It asserts `local_network_ready=true`, which the app only reports once its node has a
+peer table — the `net_locality` marker is emitted from a `Network` update, and the
+seam emits nothing at all until the first one arrives
+(`src/veilid/core/updates.rs` § `emit`).
+
+On the runner the node never reached its bootstrap peers, so no `Network` update
+arrived, so no marker was emitted, so the wait timed out after 120 s:
+
+```
+[09:54:32] FAILED: timeout after 120000ms waiting for local-network routing domain ready
+```
+
+On this machine the same scenario passes in under 4 s and the marker shows the peer
+table filling in and the local-network domain becoming ready:
+
+```
+event="net_locality" local_network_ready=false public_internet_ready=false peers=0 local_peers=0
+event="net_locality" local_network_ready=false public_internet_ready=false peers=2 local_peers=0
+event="net_locality" local_network_ready=true  public_internet_ready=false peers=2 local_peers=0
+```
+
+So this is the runner's network, not the app: the macOS build never even logged an
+`e2e:` event. The `apple` job stays `continue-on-error` for this reason — it is the one
+step in that job whose precondition a windowless runner cannot satisfy, and it is
+asserted locally instead. The scenario is unchanged; nothing about it is weakened for
+CI.
 
 ## Known-bad commands that were fixed
 

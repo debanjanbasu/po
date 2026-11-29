@@ -613,6 +613,18 @@ LocalNetwork domain (`event=net_locality local_network_ready=true … peers=0
 local_peers=0`), which is the lone-machine case the bullet above warns about, not a
 two-device proof.
 
+**S18 does not survive the CI runner.** The `net_locality` marker is emitted from a
+`Network` update, and the seam emits nothing at all until the first one arrives
+(`src/veilid/core/updates.rs` § `emit`). On a GitHub macOS runner the node never reached
+its bootstrap peers, so no `Network` update arrived, so no marker was emitted and the
+scenario timed out after 120 s — while the same scenario passes here in under 4 s and
+the marker shows the peer table filling in and the domain becoming ready. The macOS
+build on the runner never even logged an `e2e:` event. This is the runner's network, not
+the app, and it is why the `apple` job stays `continue-on-error`: S18 is asserted
+locally instead. The scenario itself is unchanged — nothing about it is weakened for CI.
+See [.github/workflows/README-e2e.md](../.github/workflows/README-e2e.md) §
+`S18` does not survive a windowless runner.
+
 ### Readiness is the app's DHT gate, not the process starting
 
 The app waits on Veilid's own `public_internet_ready` attachment condition before its first

@@ -466,6 +466,13 @@ jobs:
           # The remaining partition runs every other scenario once and reports
           # all of its failures together. One process per scenario keeps account,
           # app, and Veilid state isolated just as it does in the web catalog.
+          #
+          # POSIX shell, not bash: `android-emulator-runner` runs this block
+          # with `/usr/bin/sh` (dash), and a bash herestring (`<<<`) is parsed
+          # there as a here-document — which swallows the rest of the script
+          # and fails it with "Syntax error: end of file unexpected". The web
+          # job's copy of this loop is a `run:` step, which GitHub runs with
+          # bash on Linux, so it is unaffected.
           script: |
             scenarios=$(node test/run.ts --list --names --surfaces android) || {
               echo "::error::the harness could not list the Android catalog"
@@ -475,7 +482,7 @@ jobs:
               echo "::error::the registry named no Android scenario"
               exit 1
             fi
-            if ! grep -Fxq -- smoke <<< "$scenarios"; then
+            if ! printf '%s\n' "$scenarios" | grep -Fxq -- smoke; then
               echo "::error::the Android catalog has no smoke fail-fast scenario"
               exit 1
             fi
@@ -484,12 +491,19 @@ jobs:
             node test/run.ts --scenario smoke --surfaces android || exit 1
             echo "::endgroup::"
             failed=""
+            # A file, not a pipe: `printf … | while …` runs the loop in a
+            # subshell, and POSIX shells do not propagate a subshell's
+            # variable assignments back to the parent — the `failed` list would
+            # always read empty and the job would pass with failures in it.
+            catalog=$(mktemp)
+            printf '%s\n' "$scenarios" > "$catalog"
             while read -r scenario; do
               [ "$scenario" != smoke ] || continue
               echo "::group::remaining partition: $scenario"
               node test/run.ts --scenario "$scenario" --surfaces android || failed="$failed $scenario"
               echo "::endgroup::"
-            done <<< "$scenarios"
+            done < "$catalog"
+            rm -f "$catalog"
             if [ -n "$failed" ]; then
               echo "::error::remaining-partition scenarios that failed:$failed"
               exit 1

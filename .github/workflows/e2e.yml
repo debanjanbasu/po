@@ -325,6 +325,25 @@ jobs:
         with:
           persist-credentials: false
 
+      # The harness imports ALL surface modules — `test/run.ts` loads
+      # `./surfaces/web.ts` alongside the android one — and `web.ts` statically
+      # imports `playwright`. Without the npm package on the module path the
+      # import throws ERR_MODULE_NOT_FOUND, so the catalog never lists and the
+      # job dies before it runs a single scenario.
+      #
+      # `npm ci` alone is enough: importing Playwright does not need the
+      # browser binary (only launching Chromium does), and this job never
+      # launches one. So there is deliberately no `playwright install` here.
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 'latest'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install the Node dependencies
+        run: npm ci --no-audit --no-fund
+
       - name: Require KVM
         # Checked before anything expensive: without /dev/kvm the AVD still boots,
         # but under full QEMU emulation, and a 4-hour job then fails on timeouts

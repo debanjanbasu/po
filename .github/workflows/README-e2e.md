@@ -140,6 +140,17 @@ Two details in it are load-bearing:
 The script is checked under dash for all four paths — a mid-catalog failure, smoke
 failure skipping the remainder, all-pass, and an empty catalog.
 
+**The android job needs the npm packages, but not a browser.** `test/run.ts` loads
+*every* surface module — `./surfaces/web.ts` alongside the android one — and
+`web.ts` statically imports `playwright`. Without the package on the module path the
+import throws `ERR_MODULE_NOT_FOUND`, the catalog never lists, and the job dies before
+it runs a single scenario. So the android job runs `npm ci`.
+
+What it does *not* need is `playwright install`: importing Playwright does not require
+the browser binary (only launching Chromium does), and the android job never launches
+one. The `npx playwright install --with-deps chromium` line stays in the web and apple
+jobs, which do launch a browser.
+
 ## Verified locally (2026-11-08) — the web catalog
 
 The `web` job's catalog is the registry's, one process per scenario: its step asks the

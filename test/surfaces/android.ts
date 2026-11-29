@@ -823,13 +823,30 @@ class CdpPage {
         params: { expression, returnByValue: true, awaitPromise: false },
       }),
     );
+    const { promise: timedOut, resolve: fireTimeout } = Promise.withResolvers<void>();
+    const timer = setTimeout(fireTimeout, 30_000);
     const raced = await Promise.race([
       promise.then((result) => ({ kind: 'result' as const, result })),
       this.closed.then(() => ({ kind: 'closed' as const })),
-    ]);
+      timedOut.then(() => {
+        return { kind: 'timeout' as const };
+      }),
+    ]).finally(() => {
+      clearTimeout(timer);
+    });
     this.pending.delete(id);
     if (raced.kind === 'closed') {
       throw new Error(`${this.peer}: DevTools socket closed before the response arrived`);
+    }
+    if (raced.kind === 'timeout') {
+      // A hung evaluate must not hang the run: a WebView that accepts the
+      // socket but never answers Runtime.evaluate, and never closes it,
+      // would otherwise wait forever (CI run 46281620395: the CDP note
+      // printed, then the job froze for its whole 240-minute budget). Close
+      // the socket so the caller's reconnect path re-resolves pid → socket →
+      // forward against a live page instead of this wedged one.
+      this.close();
+      throw new Error(`${this.peer}: DevTools Runtime.evaluate produced no response within 30s`);
     }
     return raced.result;
   }

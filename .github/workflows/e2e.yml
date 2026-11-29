@@ -121,6 +121,21 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/dioxus-cli-target
         run: bash scripts/ci-setup-dx.sh
 
+      # Save the CLI explicitly, rather than relying on the restore step's
+      # post-action: GitHub skips that post-step when the job fails early, so
+      # a job that failed downstream never cached the CLI it had just built —
+      # and every run rebuilt it from scratch (~10 min). This step runs even
+      # when a later step fails, so the next run starts warm.
+      #
+      # `if: always()` would also save a CLI from a *failed* build, which is
+      # why it is not used: the build step's own outcome decides.
+      - name: Save the locked Dioxus CLI
+        if: success()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.ci-bin
+          key: dx-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+
       - name: Build the web app
         # dx's wasm-opt debug-symbol default is true, and Dioxus.toml cannot
         # override it — `build/web.rs` rebuilds the config from `debug_symbols`
@@ -248,6 +263,21 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/dioxus-cli-target
         run: bash scripts/ci-setup-dx.sh
+
+      # Save the CLI explicitly, rather than relying on the restore step's
+      # post-action: GitHub skips that post-step when the job fails early, so
+      # a job that failed downstream never cached the CLI it had just built —
+      # and every run rebuilt it from scratch (~10 min). This step runs even
+      # when a later step fails, so the next run starts warm.
+      #
+      # `if: always()` would also save a CLI from a *failed* build, which is
+      # why it is not used: the build step's own outcome decides.
+      - name: Save the locked Dioxus CLI
+        if: success()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.ci-bin
+          key: dx-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
 
       - name: Build the web app
         # The S1 anchor is the web surface.
@@ -420,6 +450,21 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/dioxus-cli-target
         run: bash scripts/ci-setup-dx.sh
+
+      # Save the CLI explicitly, rather than relying on the restore step's
+      # post-action: GitHub skips that post-step when the job fails early, so
+      # a job that failed downstream never cached the CLI it had just built —
+      # and every run rebuilt it from scratch (~10 min). This step runs even
+      # when a later step fails, so the next run starts warm.
+      #
+      # `if: always()` would also save a CLI from a *failed* build, which is
+      # why it is not used: the build step's own outcome decides.
+      - name: Save the locked Dioxus CLI
+        if: success()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.ci-bin
+          key: dx-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
 
       - name: Build the release APK
         # `--target x86_64-linux-android`: dx pins abiFilters to the build

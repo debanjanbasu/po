@@ -691,6 +691,19 @@ another device"). Two operational notes:
   It is a **portal-level** action: it invalidates signing with that certificate on any
   Mac using the same team — the other MacBook's Xcode-managed identity included.
   Keep xtool as the sole signer for this team.
+
+  The same prompt appears whenever xtool signs while a *usable* Apple Development
+  certificate still exists for the team — the harness has no TTY, so the install
+  fails on it. The harness answers the prompt only when the operator opts in:
+
+  ```bash
+  PO_XTOOL_ALLOW_CERT_REVOCATION=1 npm run e2e:locked -- --scenario smoke --surfaces ios-device
+  ```
+
+  The flag is off by default because the revocation invalidates that certificate's
+  signing on **every** Mac on the team. Without it, a failed install says so and
+  names the flag.
+
 * **The phone must be unlocked** before `devicectl device process launch` will start
   the app (`FBSOpenApplicationServiceErrorDomain error 1 / Locked`). The install
   succeeds on a locked phone; only the launch needs it unlocked. iPhone Mirroring

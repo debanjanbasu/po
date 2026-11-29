@@ -414,6 +414,15 @@ Backups (Settings → Data & Backups) use plain zstd frames independently of the
 
 Compress-then-encrypt: zstd runs before AEAD; encrypted bytes do not compress. The 8-byte plaintext header (`magic ‖ version`) is AEAD associated data, so changing the version fails authentication. Import bounds section/item counts before allocation and rejects duplicate sections, duplicate KV keys, and trailing bytes.
 
+**Count fields are bare `u32` values, not length-prefixed payloads.** The payload's
+section count and the conversations-data section's item count are each written as a
+raw 4-byte little-endian integer, matching the readers that consume them
+(`decode_payload` → `r.u32("section count")`, `decode_kv_list` → `r.u32("kv count")`).
+Only *variable-length* fields (section ids, KV keys, section data, KV values) carry
+a `u32` length prefix. A count written through `push_u32_len_prefixed` puts its own
+length prefix in front of it, and the reader then takes that prefix as the count —
+which made every exported backup fail to import with *"KV list count implausible"*.
+
 Import accepts **v1 only**; no other backup version exists.
 
 Constants live in `config::backup`:

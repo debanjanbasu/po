@@ -383,9 +383,14 @@ pub(super) fn ImportMergeModal(import_merge_dialog_id: String, mut state: Import
             {
                 Ok(plan) => plan,
                 Err(e) => {
+                    // The sections were taken above, so this path dismisses the
+                    // merge/replace modal. Put them back: a rejected restore
+                    // must show its reason, not vanish. Log it too — without
+                    // the log line, "the restore did nothing" and "the restore
+                    // was refused" are indistinguishable after the fact.
+                    report_nonfatal("settings.backup", "Restore rejected", &e);
                     state.error.set(Some(e.to_string()));
-                    state.file_bytes.set(None);
-                    state.password.set(String::new());
+                    state.sections.set(Some(sections));
                     applying.set(false);
                     return;
                 }

@@ -407,7 +407,12 @@ fn decompress_payload(data: &[u8]) -> Result<Vec<u8>> {
 #[must_use]
 pub fn encode_kv_list(items: &[(String, Vec<u8>)]) -> Vec<u8> {
     let mut buf = Vec::new();
-    framing::push_u32_len_prefixed(&mut buf, &capnp_u32(items.len()).to_le_bytes());
+    // The count is a bare u32 field, not a length-prefixed payload — matching
+    // `decode_kv_list`'s raw `r.u32("kv count")` read and the documented
+    // layout. A length prefix here made the decoder read the prefix (`4`) as
+    // the count, so every exported backup was refused with "KV list count
+    // implausible" and the restore was rejected before applying anything.
+    buf.extend_from_slice(&capnp_u32(items.len()).to_le_bytes());
     for (key, data) in items {
         framing::push_str(&mut buf, key);
         framing::push_u32_len_prefixed(&mut buf, data);

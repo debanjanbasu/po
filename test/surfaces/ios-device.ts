@@ -355,17 +355,34 @@ export class IosDeviceSurface {
       );
     }
     this.build['xtool_mode'] = mode;
+    // xtool's first signing on a team whose Apple Development certificate is
+    // still usable prompts "The following certificates must be revoked … Continue?
+    // (yes/no)". The harness has no TTY, so the prompt fails the install.
+    // Answering it is a portal-level action — it invalidates that certificate's
+    // signing on every Mac on the team — so it happens only when the operator
+    // opts in explicitly (PO_XTOOL_ALLOW_CERT_REVOCATION=1). See
+    // docs/device-testing.md § iOS device deployment.
+    const allowRevocation = process.env.PO_XTOOL_ALLOW_CERT_REVOCATION === '1';
     const install = await exec(XTOOL, ['install', mode, '--udid', this.device.udid, this.app], {
       cwd: process.cwd(),
       timeoutMs: 900_000,
       allowFail: true,
+      ...(allowRevocation ? { stdin: 'yes\n' } : {}),
     });
     if (install.code !== 0) {
       // xtool reports progress and errors on stdout — a failure here that
       // carried only stderr produced an empty message, and diagnosing it meant
       // re-running the install by hand to see what it actually said.
+      const promptedRevocation = /certificates must be revoked/iu.test(
+        `${install.stdout}\n${install.stderr}`,
+      );
+      const hint = promptedRevocation
+        ? '\n\nxtool wants to revoke the existing Apple Development certificate before signing. ' +
+          'Re-run with PO_XTOOL_ALLOW_CERT_REVOCATION=1 to answer the prompt — that revokes the ' +
+          'certificate team-wide, so it is opt-in.'
+        : '';
       throw new Error(
-        `xtool install failed (exit ${install.code}):\n${install.stdout}\n${install.stderr}`,
+        `xtool install failed (exit ${install.code}):\n${install.stdout}\n${install.stderr}${hint}`,
       );
     }
     this.build['ios_install'] = 'installed';

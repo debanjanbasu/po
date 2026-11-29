@@ -77,16 +77,28 @@ export function spawnLogged(opts: {
 export function exec(
   cmd: string,
   args: string[],
-  opts: { env?: Dict; cwd?: string; timeoutMs?: number; allowFail?: boolean } = {},
+  opts: {
+    env?: Dict;
+    cwd?: string;
+    timeoutMs?: number;
+    allowFail?: boolean;
+    /** Written to the child's stdin and closed — for tools that prompt. */
+    stdin?: string;
+  } = {},
 ): Promise<ExecResult> {
   // The promise now exists before `execFile` runs, so a *synchronous* throw
   // (a null byte or a non-string argument) reaches the caller as a throw
-  // rather than a rejection — a `.catch()` guard would not swallow it.
+  // rather than a rejection — a `.catch()` guard must not swallow it.
   const { promise, resolve, reject } = Promise.withResolvers<ExecResult>();
-  execFile(
+  const child = execFile(
     cmd,
     args,
-    { env: opts.env, cwd: opts.cwd, timeout: opts.timeoutMs ?? 120_000, maxBuffer: 64 * 1024 * 1024 },
+    {
+      env: opts.env,
+      cwd: opts.cwd,
+      timeout: opts.timeoutMs ?? 120_000,
+      maxBuffer: 64 * 1024 * 1024,
+    },
     (error, stdout, stderr) => {
       const code = error && typeof error.code === 'number' ? error.code : error ? 1 : 0;
       const result: ExecResult = { code, stdout, stderr };
@@ -97,6 +109,11 @@ export function exec(
       resolve(result);
     },
   );
+  if (opts.stdin === undefined) {
+    child.stdin?.end();
+  } else {
+    child.stdin?.end(opts.stdin);
+  }
   return promise;
 }
 

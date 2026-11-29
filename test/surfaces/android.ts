@@ -29,6 +29,36 @@ const ACTIVITY = 'dev.dioxus.main.MainActivity';
 const AVD = 'Medium_Phone';
 
 /**
+ * The rust target triple matching the attached device's ABI.
+ *
+ * `dx` pins `abiFilters` to the build triple, so an APK only installs on a
+ * device of the same ABI. The CI runner is x64 (the only hosted fleet with
+ * KVM), while this machine's own AVD is arm64 — so the triple cannot be a
+ * constant. Read it from the device, and fall back to the host's own
+ * architecture when no device is up yet (the AVD is about to be booted, and
+ * it matches the host).
+ */
+async function androidTarget(): Promise<string> {
+  const devices = await exec('adb', ['devices'], { timeoutMs: 30_000, allowFail: true });
+  const attached = devices.stdout
+    .split('\n')
+    .filter((l) => l.endsWith('\tdevice'))
+    .map((l) => l.split('\t')[0]);
+  const serial = process.env.ANDROID_SERIAL ?? attached.find((l) => l.startsWith('emulator-')) ?? attached[0];
+  if (serial !== undefined) {
+    const abi = await exec('adb', ['-s', serial, 'shell', 'getprop', 'ro.product.cpu.abi'], {
+      timeoutMs: 30_000,
+      allowFail: true,
+    });
+    const name = abi.stdout.trim();
+    if (name === 'x86_64') return 'x86_64-linux-android';
+    if (name === 'arm64-v8a') return 'aarch64-linux-android';
+    if (name !== '') throw new Error(`android device ${serial} reports an unsupported ABI: ${name}`);
+  }
+  return process.arch === 'arm64' ? 'aarch64-linux-android' : 'x86_64-linux-android';
+}
+
+/**
  * The APK to install.
  *
  * The **release** build is the one to use: `dx build --release` still emits a
@@ -76,9 +106,15 @@ export async function create(
       // uncompressed, which does not fit on the emulator's /data. The seam
       // feature compiles in either way, so the harness gets its seams
       // without signing infra.
+      //
+      // `dx` pins `abiFilters` to the build triple, so the APK only installs
+      // on a device of the same ABI. Build for the device that is actually
+      // attached — an arm64 AVD on an arm64 host and an x86_64 AVD on the
+      // x64 CI runner are both real cases, and a mismatch fails the install
+      // with a message that looks like a signing problem.
       const res = await exec(
         DX,
-        ['build', '--release', '--features', E2E_SEAM_FEATURE, '--platform', 'android'],
+        ['build', '--release', '--features', E2E_SEAM_FEATURE, '--platform', 'android', '--target', await androidTarget()],
         { cwd: process.cwd(), timeoutMs: 2_400_000 },
       );
       if (res.code !== 0) throw new Error(`dx build android failed:\n${res.stderr}`);

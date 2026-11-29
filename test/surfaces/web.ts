@@ -474,11 +474,14 @@ export class WebSurface {
     // Race it against the remaining budget inside the probe.
     const clipDeadline = Date.now() + timeoutMs;
     const deepLink = await waitFor(async () => {
-      const read = page.evaluate(() => navigator.clipboard.readText());
       const left = clipDeadline - Date.now();
+      // Bail out *before* starting the read. A promise created here and then
+      // abandoned has no handler, so a later rejection (page teardown,
+      // renderer crash) would surface as an unhandled rejection and kill the
+      // process instead of the clean `waitFor` timeout.
       if (left <= 0) return null;
       const text = await Promise.race([
-        read,
+        page.evaluate(() => navigator.clipboard.readText()),
         sleep(left).then(() => null as string | null),
       ]);
       return text !== null && text.includes('data=') ? text : null;

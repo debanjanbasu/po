@@ -109,6 +109,11 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.ci-bin
+          # `runner.arch` is load-bearing, not decoration: the three jobs run on
+          # three architectures (ARM64 web, Apple silicon, x86_64 android), and
+          # an OS-only key let the ARM64 job's `dx` binary land in the x86_64
+          # android job, which then died with "Exec format error" before the
+          # emulator ever started.
           key: dx-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
 
       - name: Build or reuse the locked Dioxus CLI
@@ -363,12 +368,14 @@ jobs:
       - name: Select the preinstalled JDK and NDK
         run: |
           # Gradle accepts JDK 17-27 only, and the image's default JDK may be
-          # newer, so pin 21 — the runner exports it per architecture
-          # (`JAVA_HOME_21_ARM64` here; the `_X64` name is for x86 runners).
+          # newer, so pin 21 — the runner exports it per architecture. This job
+          # runs on x86_64 (`ubuntu-latest`), so `_X64` is the one it wants;
+          # the `_ARM64` fallback is here only so the step still resolves if
+          # the job is ever moved back to an ARM64 runner.
           # NDK r30 is the newest under $ANDROID_HOME and the first that ships the
           # *-android37-clang wrapper dx demands (r29 stops at 35), so pin the env
           # var at it rather than r27.
-          echo "JAVA_HOME=${JAVA_HOME_21_ARM64:-$JAVA_HOME_21_X64}" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=${JAVA_HOME_21_X64:-${JAVA_HOME_21_ARM64:-}}" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
           java -version
           ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/ndk"

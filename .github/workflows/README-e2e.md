@@ -118,13 +118,40 @@ The anchor is always the **web** surface: it is the only one with a DOM to type 
 account password into. `macos`, `ios-sim` and `ios-device` are joiners, which take the
 pairing payload, PIN and password from their launch environment (`PO_E2E_PAIR_*`).
 
+### The native catalogs, locally (2026-11-29)
+
+All four native surfaces ran the full 19-scenario registry catalog on this machine:
+
+| Surface | Result | The two that do not pass, and why |
+|---|---|---|
+| `macos` | 18/19 | `S1` alone cannot run — see below |
+| `ios-sim` | 18/19 | `S1` alone cannot run — see below |
+| `android` | 17/19 | `S1` alone cannot run; `S18` cannot run — see below |
+| `ios-device` | 18/19 | `S1` alone cannot run — see below |
+
+**`S1` needs the web surface as its anchor.** Pairing requires an account password to be
+typed into the share screen, and only the web surface has a DOM to type it into; the
+native drivers have no typing channel. So `S1` is a *web-anchored* scenario, run as
+`node test/run.ts --scenario S1 --surfaces web,macos` (and the same for `ios-sim` and
+`ios-device`) — one joiner per run (test/README.md § one joiner per run). Run alone, it
+fails with "the anchor must sign in and type its account password on the share screen".
+Those anchored runs pass: `web,macos` and `web,ios-sim` are both green.
+
+**`S18` cannot run on the Android emulator.** The AVD is NAT'd (`10.0.2.x`), so its
+interface is not a private address of the host's LAN and the LocalNetwork routing domain
+never becomes ready — the marker reports `local_network_ready=false … peers=64` against
+a fully bootstrapped node. The docs already call this out: *"Android emulator — the AVD
+is NAT'd (10.0.2.x) … expect the **internet path**, and treat any local verdict as
+meaningless"* (docs/device-testing.md § Local network). The scenario is unchanged; it
+is asserted on the surfaces that can answer it.
+
 ## Per job
 
 | Job | Runner | State | What to fix before trusting it |
 |---|---|---|---|
 | `web` | ARM64 Ubuntu (see the workflow) | green on the runner — run [46243446159](https://github.com/debanjanbasu/po/actions/runs/46243446159), 2026-11-29, all 18 web scenarios — and locally the same day | Nothing in the job itself. Before it gates PRs it must meet the exact criterion above: two consecutive `workflow_dispatch` runs on `main` with this job green |
 | `apple` | ARM64 macOS/Xcode image (see the workflow) | green on the runner for `S1` on `web` + `macos` + `ios-sim` — run [46243446159](https://github.com/debanjanbasu/po/actions/runs/46243446159), 2026-11-29: every step passed except the S18 LAN step (see below) | The `S18` LAN-locality step is the one that does not survive a windowless runner: see the note under [Per job](#per-job). Everything else in that run — both app builds, the macOS + iOS-simulator pairing — was green |
-| `android` | x86_64 Ubuntu (see the workflow) | the local surface passes the full 19-scenario catalog on this machine's arm64 AVD; the CI job is retargeted at x86_64 and not yet dispatched since | The x86_64 rewrite as a whole, and `adb`/`input text` against a *headless* AVD. The job needs `/dev/kvm` and checks for it up front — without it the AVD would run under full QEMU emulation |
+| `android` | x86_64 Ubuntu (see the workflow) | the local surface passes the full 19-scenario registry catalog on this machine's arm64 AVD (17/19 — `S1` and `S18` cannot run there, see above); the CI job is retargeted at x86_64 and is running | The x86_64 rewrite as a whole, and `adb`/`input text` against a *headless* AVD. The job needs `/dev/kvm` and checks for it up front — without it the AVD would run under full QEMU emulation |
 
 ### `S18` does not survive a windowless runner
 

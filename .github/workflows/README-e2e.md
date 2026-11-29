@@ -97,7 +97,7 @@ scenario runs once in the remaining partition. A smoke failure skips the remaind
 remaining partition collects its scenario failures before failing the job. There are no
 parallel emulators or duplicated scenario runs.
 
-### Three traps the x86_64 move exposed
+### Five traps the x86_64 move exposed
 
 **The `dx` CLI cache key needs the architecture, not just the OS.** The three jobs run on
 three architectures (ARM64 web, Apple silicon, x86_64 android). The cache key was
@@ -150,6 +150,16 @@ What it does *not* need is `playwright install`: importing Playwright does not r
 the browser binary (only launching Chromium does), and the android job never launches
 one. The `npx playwright install --with-deps chromium` line stays in the web and apple
 jobs, which do launch a browser.
+
+**The cache save needs its own step.** GitHub skips the restore step's post-action when
+the job fails early — verified in two failed run logs, where neither `Post Restore the
+locked Dioxus CLI` nor `Post Cache Cargo build artifacts` ever ran. So a job that failed
+downstream never cached the CLI it had just built, and every run rebuilt it from scratch
+(~10 min each). The three tandem jobs now save it explicitly with `actions/cache/save`,
+keyed exactly as the restore, right after the build step. `if: success()` rather than
+`always()`: a *failed* build must not publish a cache. When both the explicit save and
+the restore's post-action try the same key, the action logs a benign race warning and
+skips — it does not fail the job.
 
 ## Verified locally (2026-11-08) — the web catalog
 
@@ -205,7 +215,7 @@ is asserted on the surfaces that can answer it.
 |---|---|---|---|
 | `web` | ARM64 Ubuntu (see the workflow) | green on the runner — run [46243446159](https://github.com/debanjanbasu/po/actions/runs/46243446159), 2026-11-29, all 18 web scenarios — and locally the same day | Nothing in the job itself. Before it gates PRs it must meet the exact criterion above: two consecutive `workflow_dispatch` runs on `main` with this job green |
 | `apple` | ARM64 macOS/Xcode image (see the workflow) | green on the runner for `S1` on `web` + `macos` + `ios-sim` — run [46243446159](https://github.com/debanjanbasu/po/actions/runs/46243446159), 2026-11-29: every step passed except the S18 LAN step (see below) | The `S18` LAN-locality step is the one that does not survive a windowless runner: see the note under [Per job](#per-job). Everything else in that run — both app builds, the macOS + iOS-simulator pairing — was green |
-| `android` | x86_64 Ubuntu (see the workflow) | the local surface passes the full 19-scenario registry catalog on this machine's arm64 AVD (17/19 — `S1` and `S18` cannot run there, see above); the CI job is retargeted at x86_64 and is running | The x86_64 rewrite as a whole, and `adb`/`input text` against a *headless* AVD. The job needs `/dev/kvm` and checks for it up front — without it the AVD would run under full QEMU emulation |
+| `android` | x86_64 Ubuntu (see the workflow) | the local surface passes the full 19-scenario registry catalog on this machine's arm64 AVD (17/19 — `S1` and `S18` cannot run there, see above). On CI the job now runs the **whole 19-scenario catalog** on the x86_64 AVD — run [46266584552](https://github.com/debanjanbasu/po/actions/runs/46266584552), 2026-11-29: 17 pass, and the two failures are the same documented ones (`S1` needs a web anchor; `S18` cannot survive a windowless runner) | The job is `continue-on-error` while it is being trusted. Its own remaining gap is that it runs the catalog with **no web anchor**, so `S1` cannot pass there — the pairing scenario is asserted by the `apple` job on `web,macos` and `web,ios-sim`, which have the web anchor it needs |
 
 ### `S18` does not survive a windowless runner
 

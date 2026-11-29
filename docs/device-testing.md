@@ -340,6 +340,18 @@ Two habits this makes possible, and that the feature scenarios rely on:
 * **Let the app's own effects drive the flow.** S12's import modal has no submit button: a
   `use_effect` decrypts as soon as the typed password validates, and disables the field
   while it runs. A keypress on top of that races the effect and fails on a disabled input.
+* **Never assert on a control the app is about to remove.** S4's DOB save navigates back to
+  the Account page the moment the write lands (`src/components/settings/profile.rs` →
+  `nav.replace(Route::Account)`), detaching the confirmation checkbox mid-assertion.
+  Playwright's `check()` *and* `setChecked(true)` both assert the element is *still* checked
+  after the click, so both time out on an element that is already gone — the save succeeded,
+  the assertion failed. `setChecked(true)` has a second failure mode: when the box is
+  already checked it returns immediately, no input event fires, and nothing saves. The
+  confirmation starts **checked** for a profile whose DOB is committed, and the app clears it
+  only once the edited value differs (the effect in the same file) — so wait for that
+  clear, then use a plain `click()`, which toggles unchecked→checked and has no
+  "ensure checked" post-condition. The save's real post-condition is the next `waitFor`: the
+  date input disappears.
 
 Reach for a new op only when a screen genuinely needs a new capability (S12's `download`
 and `setFiles` are the file round trip); do not add a per-feature surface method.

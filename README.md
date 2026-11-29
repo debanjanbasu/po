@@ -226,6 +226,17 @@ bundle publisher in `Dioxus.toml`. The macOS CI runner image is a preview one,
 not the locally verified GA Xcode build; the label each job uses is in
 `.github/workflows/`.
 
+Dependency automation is Dependabot-driven and covers Cargo, npm, GitHub
+Actions, Swift, and Gradle at every major/minor/patch level, with no allow or
+ignore filters. `dependency-review.yml` blocks a PR that introduces a known
+vulnerable dependency, and `dependabot-auto-merge.yml` squash-merges a
+Dependabot PR only after the required `Quality checks` workflow succeeds on
+its head commit. `main` is protected: every required check must pass, force
+pushes and deletions are blocked, and admin enforcement applies, so an
+auto-merge cannot bypass the gate. Repository secret scanning, push
+protection, Dependabot security updates, and CodeQL (Rust, JavaScript,
+Actions) are enabled; Actions are pinned to commit SHAs.
+
 Use `cargo fmt --all -- --check` for a non-mutating formatting check. The locked
 `dx fmt --check` implementation can rewrite source before reporting its result.
 

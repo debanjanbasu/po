@@ -3,8 +3,9 @@
 # NOT YET A PR GATE — see .github/workflows/README-e2e.md for what is verified,
 # what is aspirational, and what is left before this becomes a PR gate. The
 # harness is verified locally (docs/device-testing.md § Phases); on the runners
-# `web` and `apple` have run green, and `android`'s ARM64 job has not been
-# dispatched yet — it is the one still owing a fix.
+# `web` and `apple` have run green, and `android` has just been retargeted at
+# an x86_64 runner (the only hosted fleet with KVM) and is not yet dispatched
+# since.
 #
 # workflow_dispatch only on purpose: before `web` earns a pull_request trigger,
 # it must succeed in two consecutive workflow_dispatch runs on main (a failed or

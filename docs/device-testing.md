@@ -97,6 +97,16 @@ fallback if a script needs the artifact path:
 `target/dx/po/debug/android/app/build/outputs/apk/debug/app-debug.apk` (locked `dx`
 revision `4b63317`).
 
+**The android triple follows the device, not the host.** `dx` pins `abiFilters` to the
+build triple, so an APK only installs on a device of the same ABI: this machine's AVD is
+arm64 (`aarch64-linux-android`), while the CI runner is x64, because GitHub's hosted
+arm64 fleet never exposes `/dev/kvm` and the emulator needs it
+([actions/runner-images#14062](https://github.com/actions/runner-images/issues/14062);
+see [.github/workflows/README-e2e.md](../.github/workflows/README-e2e.md) § Android on
+x86_64). The harness reads `ro.product.cpu.abi` off the attached device and passes the
+matching `--target`, so its own fallback build can never mismatch the device it is about
+to install on.
+
 Deliberately **not** adopted: Maestro (no physical iOS support, no macOS driver),
 Appium + WebDriverAgent (signing collision, see [Risks](#risks-and-gotchas)), an
 XCUITest project (starts a second build system for taps the URL/env channel already

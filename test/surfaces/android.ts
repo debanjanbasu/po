@@ -10,8 +10,8 @@
 // `webview_devtools_remote_<pid>`; `queryDom()` forwards it over adb and
 // reads the rendered DOM — the channel that distinguishes a working first
 // screen from a frozen one (a screenshot cannot).
-import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { exec, execBuffer } from '../lib/proc.ts';
 import { readIdentityMarker, sleep, waitFor } from '../lib/wait.ts';
@@ -270,6 +270,15 @@ export class AndroidSurface {
       // just delays the report.
       if (!TRANSIENT_TRANSPORT.test(text)) {
         throw new Error(`android boot wait failed (exit ${wait.code}, attempt ${attempt}):\n${text}`);
+      }
+      // A transport reset is only worth retrying while the emulator is still
+      // alive. When it has died — killed, or never started because its AVD
+      // lock was left behind — no retry can succeed, and spinning to the
+      // deadline hides a dead emulator behind ten minutes of "retrying".
+      if (!emulatorRunning()) {
+        throw new Error(
+          `the android emulator is not running (attempt ${attempt}, exit ${wait.code}) — it died or never started:\n${text}`,
+        );
       }
       if (Date.now() >= deadline) {
         throw new Error(`android never finished booting (attempt ${attempt}, exit ${wait.code}):\n${text}`);
@@ -775,6 +784,24 @@ class CdpPage {
 
 function spawnEmulator(name: string): void {
   const emu = join(process.env.ANDROID_HOME ?? join(process.env.HOME ?? '', 'Library/Android/sdk'), 'emulator', 'emulator');
+  // A killed emulator leaves its AVD's `multiinstance.lock` behind, and the
+  // next launch then refuses to start ("already in use") — so no device ever
+  // appears and the boot wait has nothing to talk to. The lock holds no live
+  // state; it is a file the emulator creates and removes around its lifetime.
+  // Remove it only when no emulator process is running, so a live one is never
+  // disturbed.
+  if (!emulatorRunning()) {
+    for (const lock of [
+      join(process.env.HOME ?? '', '.android', 'avd', `${name}.avd`, 'multiinstance.lock'),
+      join(process.env.ANDROID_HOME ?? join(process.env.HOME ?? '', 'Library/Android/sdk'), `avd/${name}.avd`, 'multiinstance.lock'),
+    ]) {
+      try {
+        rmSync(lock, { force: true });
+      } catch {
+        // A lock we cannot remove is the emulator's problem to report.
+      }
+    }
+  }
   // `-no-snapshot`: a restored snapshot already carries
   // `sys.boot_completed=1`, so readiness probes pass while the package manager
   // is still coming up — that is what let `adb install` race the device and
@@ -786,4 +813,17 @@ function spawnEmulator(name: string): void {
     ['-avd', name, '-no-window', '-no-snapshot', '-gpu', 'swiftshader_indirect', '-noaudio', '-no-boot-anim', '-camera-back', 'none'],
     { detached: true, stdio: 'ignore' },
   ).unref();
+}
+
+/** True when an emulator process for this host is alive. */
+function emulatorRunning(): boolean {
+  try {
+    // `pgrep -f` on the emulator binary path; the AVD name is not needed — a
+    // live emulator for *any* AVD owns the adb server this surface talks to.
+    const out = execFileSync('pgrep', ['-f', 'emulator.*-avd'], { encoding: 'utf8' });
+    return out.trim() !== '';
+  } catch {
+    // pgrep exits 1 when nothing matches.
+    return false;
+  }
 }

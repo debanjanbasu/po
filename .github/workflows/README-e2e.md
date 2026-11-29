@@ -56,21 +56,40 @@ The four defects that had to be fixed to get there, in the order they surfaced, 
 cost a dispatch. (A fifth, a missing build-time pepper that signup derived its keys from,
 has since been removed entirely: key derivation no longer needs any build-time secret.)
 
-**Android is the one job still unverified in CI.** It now targets an ARM64 runner and image
-(see below); the local surface is exercised on this machine's own arm64 AVD.
+**Android is the one job still unverified in CI.** It now runs on an x86_64 runner and
+image (see below); the local surface is exercised on this machine's own arm64 AVD.
 
-### Android on ARM64
+### Android on x86_64
 
-The job ran on x86_64 only because `/dev/kvm` was missing from the arm64 Ubuntu images
-(actions/runner-images#14549, closed 2026-08-12). With that gone, arm64 is both possible and
-simpler: an arm64 AVD installs the APK the repo actually builds by default
-(`aarch64-linux-android`; `dx` pins `abiFilters` to the build triple), so the `--target
-x86_64-linux-android` override disappeared with it. `google_apis_ps16k;arm64-v8a` is the
-non-Play-Store arm64 image for API 37.2 — Play **services** are what the QR scanner needs
+**The job runs on `ubuntu-latest` (x64), because that is the only hosted fleet with
+KVM.** GitHub's hosted arm64 runners never expose `/dev/kvm` at all — it is a
+host/hypervisor limitation, not an image gap:
+
+> the ARM64 hosted fleet doesn't surface a nested KVM device — so it never appears in the
+> VM (or in a container on it) … nested virtualization isn't officially supported on
+> GitHub-hosted runners in general
+
+— [actions/runner-images#14062](https://github.com/actions/runner-images/issues/14062),
+closed *not planned* 2026-08-20. Two consequences follow, and both invalidate the
+"just retarget at an earlier LTS arm64 image" workaround this file used to recommend:
+
+* No arm64 image can help — the device is absent on every arm64 image, not just one.
+* x64 cannot accelerate an arm64 guest either: KVM only accelerates a same-architecture
+  guest, so `qemu-system-aarch64` on x64 falls back to TCG emulation.
+
+So the job is x86_64 end to end: `dx` pins `abiFilters` to the build triple, so the APK
+is built with `--target x86_64-linux-android` to match the x86_64 AVD, and the harness
+reads the attached device's ABI (`ro.product.cpu.abi`) when it has to build the APK
+itself, so its fallback build can never mismatch the device. `google_apis_ps16k` is the
+non-Play-Store image for API 37.2 — Play **services** are what the QR scanner needs
 (`GmsBarcodeScanning`'s implementation lives in GMS), while the Play **Store** app is only
-needed for install-time module download. An earlier LTS arm64 image is the fallback if
-`/dev/kvm` ever disappears again; the job checks for it up front rather than degrading to
-full QEMU emulation.
+needed for install-time module download. The `ps16k` (16 KB page size) family is what
+this machine's own AVD runs, so local and CI stay comparable; switch to
+`google_apis_playstore_ps16k` only if a scenario ever exercises Play itself (in-app
+updates, install-time module download).
+
+The job still checks for `/dev/kvm` up front rather than degrading to full QEMU
+emulation, which would fail on timeouts that look like app bugs.
 
 The Android job uses one emulator for two serial, disjoint partitions from the
 registry-derived catalog: `smoke` runs alone as the fail-fast partition, then every other
@@ -103,9 +122,9 @@ pairing payload, PIN and password from their launch environment (`PO_E2E_PAIR_*`
 
 | Job | Runner | State | What to fix before trusting it |
 |---|---|---|---|
-| `web` | ARM64 Ubuntu (see the workflow) | green on the runner (run [42418495166](https://github.com/debanjanbasu/po/actions/runs/42418495166), 2026-11-07) and locally, 2026-11-08 | Nothing in the job itself: apt clang/lld building the wasm target and Chromium running on the ARM64 image are both confirmed by that run. Before it gates PRs, it must meet the exact criterion above: two consecutive `workflow_dispatch` runs on `main` with this job green |
+| `web` | ARM64 Ubuntu (see the workflow) | green on the runner — run [46243446159](https://github.com/debanjanbasu/po/actions/runs/46243446159), 2026-11-29, all 18 web scenarios — and locally the same day | Nothing in the job itself. Before it gates PRs it must meet the exact criterion above: two consecutive `workflow_dispatch` runs on `main` with this job green |
 | `apple` | ARM64 macOS/Xcode image (see the workflow) | green on the runner for `S1` on `web` + `macos` + `ios-sim` (same run) | The simulator is launched and then idled — `S1` pairs `web` ↔ `macos` only, one joiner per run (test/README.md § one joiner per run) — and the `S18` LAN-locality step came after that run, so a windowless runner has not exercised it. A headless `simctl` boot and the `iPhone 18 Pro` device name are confirmed by the green `S1` |
-| `android` | ARM64 Ubuntu (see the workflow) | not dispatched since the ARM64 rewrite; the surface runs locally (`S1` and `QR` on `web,android` PASS, in `test/runs/`) | The rewrite as a whole, and `adb`/`input text` against a *headless* AVD. The job needs `/dev/kvm` and checks for it up front — without it the arm64 AVD would run under full QEMU emulation |
+| `android` | x86_64 Ubuntu (see the workflow) | the local surface passes the full 19-scenario catalog on this machine's arm64 AVD; the CI job is retargeted at x86_64 and not yet dispatched since | The x86_64 rewrite as a whole, and `adb`/`input text` against a *headless* AVD. The job needs `/dev/kvm` and checks for it up front — without it the AVD would run under full QEMU emulation |
 
 ## Known-bad commands that were fixed
 

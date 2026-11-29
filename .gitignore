@@ -31,6 +31,9 @@ native/android/**/.gradle/
 # Generated assets
 /assets/tailwind.css
 
+# Cloudflare wrangler local dev state (generated worker bundles and shims)
+/.wrangler/
+
 # Tandem e2e run evidence (logs, screenshots, result.json)
 /test/runs/
 

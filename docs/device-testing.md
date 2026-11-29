@@ -694,15 +694,15 @@ another device"). Two operational notes:
 
   The same prompt appears whenever xtool signs while a *usable* Apple Development
   certificate still exists for the team — the harness has no TTY, so the install
-  fails on it. The harness answers the prompt only when the operator opts in:
+  fails on it. The harness answers **"no"**: xtool then signs with the existing
+  valid certificate and installs normally, and no certificate is revoked. Verified
+  on the SE — answering `no` reaches "Successfully installed!" while the team's
+  certificate keeps working. Answering `yes` would revoke it, which invalidates
+  its signing on **every** Mac on the team, so no automated run does that.
 
   ```bash
-  PO_XTOOL_ALLOW_CERT_REVOCATION=1 npm run e2e:locked -- --scenario smoke --surfaces ios-device
+  npm run e2e:locked -- --scenario smoke --surfaces ios-device
   ```
-
-  The flag is off by default because the revocation invalidates that certificate's
-  signing on **every** Mac on the team. Without it, a failed install says so and
-  names the flag.
 
 * **The phone must be unlocked** before `devicectl device process launch` will start
   the app (`FBSOpenApplicationServiceErrorDomain error 1 / Locked`). The install

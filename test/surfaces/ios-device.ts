@@ -358,16 +358,18 @@ export class IosDeviceSurface {
     // xtool's first signing on a team whose Apple Development certificate is
     // still usable prompts "The following certificates must be revoked … Continue?
     // (yes/no)". The harness has no TTY, so the prompt fails the install.
-    // Answering it is a portal-level action — it invalidates that certificate's
-    // signing on every Mac on the team — so it happens only when the operator
-    // opts in explicitly (PO_XTOOL_ALLOW_CERT_REVOCATION=1). See
-    // docs/device-testing.md § iOS device deployment.
-    const allowRevocation = process.env.PO_XTOOL_ALLOW_CERT_REVOCATION === '1';
+    //
+    // Answering **no** is the non-destructive path: xtool then signs with the
+    // existing valid certificate and installs normally. Answering **yes** would
+    // revoke that certificate, which invalidates its signing on every Mac on
+    // the team — a portal-level change that no automated run should make.
+    // The prompt is answered here only because the harness cannot prompt; the
+    // certificate is never revoked.
     const install = await exec(XTOOL, ['install', mode, '--udid', this.device.udid, this.app], {
       cwd: process.cwd(),
       timeoutMs: 900_000,
       allowFail: true,
-      ...(allowRevocation ? { stdin: 'yes\n' } : {}),
+      stdin: 'no\n',
     });
     if (install.code !== 0) {
       // xtool reports progress and errors on stdout — a failure here that
@@ -377,9 +379,9 @@ export class IosDeviceSurface {
         `${install.stdout}\n${install.stderr}`,
       );
       const hint = promptedRevocation
-        ? '\n\nxtool wants to revoke the existing Apple Development certificate before signing. ' +
-          'Re-run with PO_XTOOL_ALLOW_CERT_REVOCATION=1 to answer the prompt — that revokes the ' +
-          'certificate team-wide, so it is opt-in.'
+        ? '\n\nxtool asked to revoke the existing Apple Development certificate before signing. ' +
+          'The harness answers "no" so the existing certificate keeps working — this install failed ' +
+          'for a different reason.'
         : '';
       throw new Error(
         `xtool install failed (exit ${install.code}):\n${install.stdout}\n${install.stderr}${hint}`,

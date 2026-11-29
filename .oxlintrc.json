@@ -53,6 +53,7 @@
     "node_modules",
     "target",
     "test/runs",
+    ".wrangler",
     "landing/.astro",
     "landing/dist",
     "**/*.d.ts"

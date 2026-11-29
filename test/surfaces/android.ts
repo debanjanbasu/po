@@ -240,9 +240,20 @@ export class AndroidSurface {
     // ANDROID_SERIAL, else the emulator (this surface's documented target),
     // else the only attached device. Taking whichever line adb lists first
     // would point uninstall/install/force-stop at a plugged-in physical phone.
+    //
+    // Among the emulators, take the first that *answers* — adb can list a dead
+    // one (a serial left behind by `adb emu kill`) alongside a live one, and
+    // picking the dead one would send the whole scenario to a corpse.
+    const emulatorSerials = attachedLines
+      .filter((l) => l.startsWith('emulator-'))
+      .map((l) => l.split('\t')[0]);
+    const live = await firstLiveSerial(emulatorSerials);
     const chosen =
-      process.env.ANDROID_SERIAL ?? attachedLines.find((l) => l.startsWith('emulator-')) ?? attachedLines[0];
-    this.serial = chosen?.split('\t')[0];
+      process.env.ANDROID_SERIAL ??
+      live ??
+      attachedLines.find((l) => !l.startsWith('emulator-'))?.split('\t')[0] ??
+      attachedLines[0]?.split('\t')[0];
+    this.serial = chosen;
     if (this.serial === undefined) throw new Error(`no adb device attached:\n${serials.stdout}`);
     if (attachedLines.length > 1) {
       this.runCtx.note(`adb devices: ${attachedLines.length} attached — targeting ${this.serial}`);
@@ -909,10 +920,17 @@ async function liveEmulatorSerial(): Promise<string | undefined> {
     .filter((l) => l.endsWith('\tdevice'))
     .map((l) => l.split('\t')[0])
     .filter((s) => s.startsWith('emulator-'));
-  // Probe every candidate: adb can list a dead one alongside a live one, and
-  // only the live one answers.
+  return firstLiveSerial(candidates);
+}
+
+/**
+ * The first of `serials` that answers a shell command.
+ *
+ * adb can list a dead device alongside a live one; only the live one answers.
+ */
+async function firstLiveSerial(serials: string[]): Promise<string | undefined> {
   const probes = await Promise.all(
-    candidates.map(async (serial) => {
+    serials.map(async (serial) => {
       const probe = await exec('adb', ['-s', serial, 'shell', 'true'], { timeoutMs: 20_000, allowFail: true });
       return probe.code === 0 ? serial : undefined;
     }),

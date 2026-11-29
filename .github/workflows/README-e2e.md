@@ -97,7 +97,7 @@ scenario runs once in the remaining partition. A smoke failure skips the remaind
 remaining partition collects its scenario failures before failing the job. There are no
 parallel emulators or duplicated scenario runs.
 
-### Five traps the x86_64 move exposed
+### Seven traps the x86_64 move exposed
 
 **The `dx` CLI cache key needs the architecture, not just the OS.** The three jobs run on
 three architectures (ARM64 web, Apple silicon, x86_64 android). The cache key was
@@ -160,6 +160,24 @@ keyed exactly as the restore, right after the build step. `if: success()` rather
 `always()`: a *failed* build must not publish a cache. When both the explicit save and
 the restore's post-action try the same key, the action logs a benign race warning and
 skips — it does not fail the job.
+
+**The CDP evaluate wait needs a timeout.** Run
+[46281620395](https://github.com/debanjanbasu/po/actions/runs/46281620395) froze for the
+job's whole 240-minute budget. Its log shows the CDP note
+(`webview_devtools_remote_2610 → 127.0.0.1:36357 ()`) and then 3.5 hours of silence: a
+WebView that accepted the DevTools WebSocket but never answered `Runtime.evaluate`, and
+never closed it. `CdpPage.evaluate` raced only the response against the socket's
+close/error events, so that case awaited forever. The race now includes a 30 s timeout;
+on expiry the socket is closed and an error is thrown, which drops `this.page` so the
+next read re-resolves pid → socket → forward against a live page. Verified against a
+local server that accepts the WebSocket and never answers.
+
+**A catalog scenario needs its own wall-clock bound too.** The same run spent those
+hours in one scenario, and the job's only report was "cancelled" at its timeout — no
+naming of which scenario hung. Each catalog invocation now runs under `timeout 600`
+(10 min: above the slowest observed scenario, far below the job budget), so a hang
+surfaces as a named failure in the failed-scenario list instead of an anonymous job
+timeout.
 
 ## Verified locally (2026-11-08) — the web catalog
 

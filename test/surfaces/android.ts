@@ -10,7 +10,7 @@
 // `webview_devtools_remote_<pid>`; `queryDom()` forwards it over adb and
 // reads the rendered DOM — the channel that distinguishes a working first
 // screen from a frozen one (a screenshot cannot).
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, closeSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { exec, execBuffer } from '../lib/proc.ts';
@@ -874,25 +874,22 @@ async function spawnEmulator(name: string, runDir: string): Promise<void> {
 /**
  * Drop the state a killed emulator leaves behind.
  *
- * Two things survive an `adb emu kill`:
+ * The AVD's `multiinstance.lock` file is what a killed emulator leaves: it
+ * makes the next launch refuse to start ("already in use") — so no device
+ * ever appears and the boot wait has nothing to talk to. The lock holds no
+ * live state; it is a file the emulator creates and removes around its
+ * lifetime.
  *
- * - adb keeps listing the dead emulator's serial as `device`. Left alone,
- *   that stale entry steals `emulator-5554` from the fresh emulator (which
- *   then takes the next port), so the harness resolves a serial that no longer
- *   exists. Restarting the adb server drops the stale listing.
- * - The AVD's `multiinstance.lock` file, which makes the next launch refuse
- *   to start ("already in use") — so no device ever appears and the boot wait
- *   has nothing to talk to. The lock holds no live state; it is a file the
- *   emulator creates and removes around its lifetime.
+ * The stale *adb listing* is handled elsewhere — the serial is resolved by
+ * probing which device actually answers, so a dead serial sitting in the
+ * listing no longer steals the fresh emulator's port. The adb server is
+ * deliberately left alone: CI runs the catalog inside
+ * `android-emulator-runner`, which owns its adb server, and restarting it
+ * there breaks the emulator the action is holding.
  *
  * Only safe when no emulator process is alive, which the caller checks.
  */
 function clearStaleEmulatorState(name: string): void {
-  try {
-    execFileSync('adb', ['kill-server'], { stdio: 'ignore' });
-  } catch {
-    // No adb server running — nothing stale to drop.
-  }
   for (const lock of [
     join(process.env.HOME ?? '', '.android', 'avd', `${name}.avd`, 'multiinstance.lock'),
     join(process.env.ANDROID_HOME ?? join(process.env.HOME ?? '', 'Library/Android/sdk'), `avd/${name}.avd`, 'multiinstance.lock'),

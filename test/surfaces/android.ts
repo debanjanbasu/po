@@ -14,7 +14,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { exec, execBuffer } from '../lib/proc.ts';
-import { readIdentityMarker, waitFor } from '../lib/wait.ts';
+import { readIdentityMarker, sleep, waitFor } from '../lib/wait.ts';
 import { ensureBuilt, E2E_SEAM_FEATURE } from '../lib/build.ts';
 import { surfaceShotPath } from '../lib/run.ts';
 import type { Dict, SurfaceOptions } from '../lib/types.ts';
@@ -163,10 +163,14 @@ export class AndroidSurface {
       this.runCtx.note(`adb devices: ${attachedLines.length} attached — targeting ${this.serial}`);
     }
     this.build['serial'] = this.serial;
-    await this.adb(
-      ['shell', 'while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 1; done'],
-      600_000,
-    );
+    // The device is not usable the moment `adb wait-for-device` returns: an
+    // emulator spends the first ~40 s of its boot `offline`, and its adb
+    // transport resets again while the system comes up. A shell command
+    // issued in that window fails with "device offline" or "error: closed",
+    // which is a transport state, not a boot failure — so retry the wait
+    // until the device actually answers. One attempt was enough only when
+    // the harness happened to attach after the boot window.
+    await this.waitForBoot();
     // `sys.boot_completed` is not install-readiness. Ask the package manager
     // that actually serves the install (`pm path android` is the cheapest call
     // that only answers once it is up), and let the device decide when.
@@ -200,6 +204,45 @@ export class AndroidSurface {
     // Prime the LAN grant without a prompt (docs: pm grant). Without it the
     // activity blocks on the permission dialog and the app never starts.
     await this.adb(['shell', 'pm', 'grant', BUNDLE_ID, 'android.permission.ACCESS_LOCAL_NETWORK'], 30_000).catch(() => {});
+  }
+
+  /**
+   * Wait until the device answers a shell and reports `sys.boot_completed=1`.
+   *
+   * The wait runs over one long-lived `adb shell` session, so it dies with
+   * the transport whenever the emulator re-registers its serial mid-boot —
+   * "device offline", "error: closed", "broken pipe". Those are transport
+   * states, not boot failures: the device still comes up afterwards. Retry
+   * the whole wait, because the loop has to be re-entered on the new
+   * transport.
+   */
+  private async waitForBoot(): Promise<void> {
+    const TRANSIENT_TRANSPORT =
+      /device offline|device unauthorized|closed|broken pipe|error: device|not found|no devices\/emulators/iu;
+    const deadline = Date.now() + 600_000;
+    /* oxlint-disable no-await-in-loop -- each retry must reuse the new transport */
+    for (let attempt = 1; ; attempt += 1) {
+      const wait = await exec(
+        'adb',
+        this.serialArgs(['shell', 'while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 1; done']),
+        { timeoutMs: 300_000, allowFail: true },
+      );
+      if (wait.code === 0) return;
+      const text = `${wait.stdout}\n${wait.stderr}`.trim();
+      // Only a transport reset is retryable. Anything else (the wait itself
+      // timing out on a wedged emulator) is a real failure, and retrying it
+      // just delays the report.
+      if (!TRANSIENT_TRANSPORT.test(text)) {
+        throw new Error(`android boot wait failed (exit ${wait.code}, attempt ${attempt}):\n${text}`);
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(`android never finished booting (attempt ${attempt}, exit ${wait.code}):\n${text}`);
+      }
+      this.runCtx.note(`android boot wait attempt ${attempt} hit a transport reset; retrying`);
+      // The transport needs a moment to re-register before the next shell.
+      await sleep(2_000);
+    }
+    /* oxlint-enable no-await-in-loop */
   }
 
   /**

@@ -301,6 +301,8 @@ export class WebSurface {
         await page.locator(op.waitFor[0]).first().waitFor({ state: 'visible', timeout: op.waitFor[1] });
       } else if ('readText' in op) {
         out[op.readText[0]] = (await page.locator(op.readText[1]).first().innerText()).trim();
+      } else if ('readValue' in op) {
+        out[op.readValue[0]] = await page.locator(op.readValue[1]).first().inputValue();
       } else if ('readCount' in op) {
         out[op.readCount[0]] = await page.locator(op.readCount[1]).count();
       } else if ('reload' in op) {

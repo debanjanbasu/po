@@ -136,7 +136,7 @@ export class AndroidSurface {
   private opts: SurfaceOptions;
   private runCtx: { dir: string; note(m: string): void; rel(p: string): string; mask(t: string): string };
   private serial?: string;
-  private logcat: { lines: string[]; stop(): void } | null = null;
+  private logcat: { lines: string[]; stop(): void; exited: Promise<void> } | null = null;
   // Whether *this* surface started the emulator. CI runs the catalog inside
   // `android-emulator-runner`, which owns its emulator; killing that one
   // would take away the job's device and force every later scenario to
@@ -371,6 +371,11 @@ export class AndroidSurface {
       args.push('--es', `po_e2e_${key}`, value);
     }
     await this.adb(args, 60_000);
+    // A relaunch spawns a fresh reader. Stop the previous one first: each
+    // `adb logcat` is its own daemon-side stream, and an un-stopped child
+    // outlives the scenario — a 19-scenario catalog left 19 logcat daemons
+    // running on the host after every suite had finished.
+    this.stopLogcat();
     this.startLogcat();
   }
 
@@ -405,6 +410,12 @@ export class AndroidSurface {
     return readIdentityMarker(this.name, peer, () => this.logs(peer), this.opts.timeoutMs);
   }
 
+  /** Kill the logcat reader, if any. Idempotent, and never throws. */
+  private stopLogcat(): void {
+    this.logcat?.stop();
+    this.logcat = null;
+  }
+
   private startLogcat(): void {
     const lines: string[] = [];
     const child = spawn('adb', this.serialArgs(['logcat', '-v', 'time', 'RustStdoutStderr:D', '*:S']));
@@ -414,11 +425,26 @@ export class AndroidSurface {
     child.stderr?.on('data', (chunk: Buffer) => {
       lines.push(chunk.toString('utf8'));
     });
+    // The reader dies if the harness process itself goes away: an orphaned
+    // logcat is the leak this avoids, and Node detaching it would let it
+    // outlive the run.
+    const { promise: exited, resolve: exitedResolve } = Promise.withResolvers<void>();
+    child.once('close', exitedResolve);
     this.logcat = {
       lines,
       stop: () => {
+        // A SIGTERM that the reader ignores is still a leak. Escalate, and
+        // let teardown await the exit rather than assuming the kill landed.
         child.kill('SIGTERM');
+        const killer = setTimeout(() => {
+          child.kill('SIGKILL');
+        }, 3_000);
+        killer.unref();
+        child.once('close', () => {
+          clearTimeout(killer);
+        });
       },
+      exited,
     };
   }
 
@@ -614,12 +640,22 @@ export class AndroidSurface {
     this.page?.close();
     this.page = null;
     await this.adb(['shell', 'am', 'force-stop', BUNDLE_ID], 30_000).catch(() => {});
+    // The app is gone; its logcat reader must not survive it either.
+    this.stopLogcat();
   }
 
   async teardown(): Promise<void> {
     this.page?.close();
     this.page = null;
-    this.logcat?.stop();
+    // Await the reader's exit, not just the signal: an un-reaped `adb logcat`
+    // keeps streaming after the run's evidence is written, and accumulates
+    // one daemon per scenario on the host.
+    const exited = this.logcat?.exited;
+    this.stopLogcat();
+    const { promise: waited, resolve: waitedResolve } = Promise.withResolvers<void>();
+    const timer = setTimeout(waitedResolve, 4_000);
+    await Promise.race([exited ?? Promise.resolve(), waited]);
+    clearTimeout(timer);
     const dir = join(this.runCtx.dir, 'android');
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'logcat.log'), this.runCtx.mask(this.logs('a')));

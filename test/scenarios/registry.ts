@@ -52,6 +52,10 @@ const SCENARIOS: ScenarioEntry[] = [
   // LAN locality on native surfaces: native-only by construction (web has no
   // UDP, so a web peer's LocalNetwork verdict is meaningless).
   { ...(await import('./S18.ts')), minPeers: 1, nativeOnly: true },
+  // Feature-side coverage: the account page's destructive half and the
+  // profile's one editable field. Both are single-peer DOM flows.
+  { ...(await import('./S19.ts')), minPeers: 1 },
+  { ...(await import('./S20.ts')), minPeers: 1 },
 ];
 
 export default SCENARIOS;

@@ -3,8 +3,9 @@
 # NOT YET A PR GATE — see .github/workflows/README-e2e.md for what is verified,
 # what is aspirational, and what is left before this becomes a PR gate. The
 # harness is verified locally (docs/device-testing.md § Phases); on the runners
-# `web` and `apple` have run green, and `android`'s ARM64 job has not been
-# dispatched yet — it is the one still owing a fix.
+# `web` and `apple` have run green, and `android` has just been retargeted at
+# an x86_64 runner (the only hosted fleet with KVM) and is not yet dispatched
+# since.
 #
 # workflow_dispatch only on purpose: before `web` earns a pull_request trigger,
 # it must succeed in two consecutive workflow_dispatch runs on main (a failed or
@@ -108,12 +109,32 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.ci-bin
-          key: dx-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          # `runner.arch` is load-bearing, not decoration: the three jobs run on
+          # three architectures (ARM64 web, Apple silicon, x86_64 android), and
+          # an OS-only key let the ARM64 job's `dx` binary land in the x86_64
+          # android job, which then died with "Exec format error" before the
+          # emulator ever started.
+          key: dx-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
 
       - name: Build or reuse the locked Dioxus CLI
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/dioxus-cli-target
         run: bash scripts/ci-setup-dx.sh
+
+      # Save the CLI explicitly, rather than relying on the restore step's
+      # post-action: GitHub skips that post-step when the job fails early, so
+      # a job that failed downstream never cached the CLI it had just built —
+      # and every run rebuilt it from scratch (~10 min). This step runs even
+      # when a later step fails, so the next run starts warm.
+      #
+      # `if: always()` would also save a CLI from a *failed* build, which is
+      # why it is not used: the build step's own outcome decides.
+      - name: Save the locked Dioxus CLI
+        if: success()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.ci-bin
+          key: dx-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
 
       - name: Build the web app
         # dx's wasm-opt debug-symbol default is true, and Dioxus.toml cannot
@@ -236,12 +257,27 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.ci-bin
-          key: dx-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          key: dx-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
 
       - name: Build or reuse the locked Dioxus CLI
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/dioxus-cli-target
         run: bash scripts/ci-setup-dx.sh
+
+      # Save the CLI explicitly, rather than relying on the restore step's
+      # post-action: GitHub skips that post-step when the job fails early, so
+      # a job that failed downstream never cached the CLI it had just built —
+      # and every run rebuilt it from scratch (~10 min). This step runs even
+      # when a later step fails, so the next run starts warm.
+      #
+      # `if: always()` would also save a CLI from a *failed* build, which is
+      # why it is not used: the build step's own outcome decides.
+      - name: Save the locked Dioxus CLI
+        if: success()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.ci-bin
+          key: dx-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
 
       - name: Build the web app
         # The S1 anchor is the web surface.
@@ -292,23 +328,25 @@ jobs:
           retention-days: 14
 
   android:
-    name: Android emulator tandem (ARM64)
-    # ASPIRATIONAL — the APK installs and starts on a local AVD (README-e2e.md
-    # § Per job), but the harness's adb/`input text` typing path has never run
-    # against a *headless* AVD, which is what this job asks of it.
+    name: Android emulator tandem (x86_64)
+    # The emulator needs KVM, and GitHub's hosted runners only expose it on
+    # the x64 Linux fleet. The arm64 fleet never surfaces `/dev/kvm` at all:
+    # it is a host/hypervisor limitation, not an image gap
+    # (actions/runner-images#14062, closed "not planned" 2026-08-20 — "the
+    # ARM64 hosted fleet doesn't surface a nested KVM device ... nested
+    # virtualization isn't officially supported on GitHub-hosted runners in
+    # general"). Retargeting at an earlier LTS arm64 image cannot fix it;
+    # neither can x64 acceleration of an arm64 guest, because KVM only
+    # accelerates a same-architecture guest.
     #
-    # ARM64 host, ARM64 image: that pairing runs under KVM with no translation,
-    # and it is the only one the repo can actually build for. `dx` pins
-    # abiFilters to the build triple, so the default android triple
-    # (aarch64-linux-android, which `test/surfaces/android.ts` builds) is what an
-    # arm64 AVD installs — the x86_64 job this replaces had to override `--target`
-    # purely to match its emulator. `/dev/kvm` was missing on ubuntu-26.04-arm when
-    # this job was first written (actions/runner-images#14549, closed 2026-08-12);
-    # the step below fails loudly rather than silently falling back to full QEMU
-    # emulation if that ever regresses. An earlier LTS arm64 image is the known-good
-    # fallback — it has always shipped `/dev/kvm`.
+    # So the job runs x86_64 on an x86_64 image: `dx` pins `abiFilters` to the
+    # build triple, so the APK is built with `--target x86_64-linux-android`
+    # to match the emulator — the same override the pre-arm64 job used.
+    # Everything else (the harness, the scenario catalog, the APK path) is
+    # unchanged: `test/surfaces/android.ts` reads the APK from a target-
+    # independent path.
     needs: stylesheet
-    runs-on: ubuntu-26.04-arm
+    runs-on: ubuntu-latest
     timeout-minutes: 240
     continue-on-error: true
     steps:
@@ -317,13 +355,32 @@ jobs:
         with:
           persist-credentials: false
 
+      # The harness imports ALL surface modules — `test/run.ts` loads
+      # `./surfaces/web.ts` alongside the android one — and `web.ts` statically
+      # imports `playwright`. Without the npm package on the module path the
+      # import throws ERR_MODULE_NOT_FOUND, so the catalog never lists and the
+      # job dies before it runs a single scenario.
+      #
+      # `npm ci` alone is enough: importing Playwright does not need the
+      # browser binary (only launching Chromium does), and this job never
+      # launches one. So there is deliberately no `playwright install` here.
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 'latest'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install the Node dependencies
+        run: npm ci --no-audit --no-fund
+
       - name: Require KVM
         # Checked before anything expensive: without /dev/kvm the AVD still boots,
         # but under full QEMU emulation, and a 4-hour job then fails on timeouts
-        # that look like app bugs. See the job comment for the fallback runner.
+        # that look like app bugs.
         run: |
           [[ -e /dev/kvm ]] || {
-            echo "::error::/dev/kvm is absent — an arm64 AVD here would run under full QEMU emulation. Retarget this job at an earlier LTS arm64 image, which has always shipped it."
+            echo "::error::/dev/kvm is absent — an x86_64 AVD here would run under full QEMU emulation."
             exit 1
           }
           ls -l /dev/kvm
@@ -335,7 +392,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: Install the repository Rust toolchain
-        run: bash scripts/ci-setup-rust.sh --target aarch64-linux-android
+        run: bash scripts/ci-setup-rust.sh --target x86_64-linux-android
 
       # Warm Cargo cache for the release APK build (the job's longest cold
       # step before the emulator boots).
@@ -344,6 +401,17 @@ jobs:
         with:
           key: e2e-android
           cache-all-crates: true
+
+      # Cache the Gradle dependency tree. Without it every Android run fetches
+      # the whole tree from Maven Central, and GitHub's shared runner IPs get
+      # rate-limited by it — the first x86_64 run here died with 33 HTTP 429
+      # "Too Many Requests" and "Repository Google is disabled due to earlier
+      # error below". A warm cache turns that cold fetch into a handful of
+      # requests for whatever changed.
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: false
 
       - name: Install Android C build dependencies
         run: |
@@ -360,12 +428,14 @@ jobs:
       - name: Select the preinstalled JDK and NDK
         run: |
           # Gradle accepts JDK 17-27 only, and the image's default JDK may be
-          # newer, so pin 21 — the runner exports it per architecture
-          # (`JAVA_HOME_21_ARM64` here; the `_X64` name is for x86 runners).
+          # newer, so pin 21 — the runner exports it per architecture. This job
+          # runs on x86_64 (`ubuntu-latest`), so `_X64` is the one it wants;
+          # the `_ARM64` fallback is here only so the step still resolves if
+          # the job is ever moved back to an ARM64 runner.
           # NDK r30 is the newest under $ANDROID_HOME and the first that ships the
           # *-android37-clang wrapper dx demands (r29 stops at 35), so pin the env
           # var at it rather than r27.
-          echo "JAVA_HOME=${JAVA_HOME_21_ARM64:-$JAVA_HOME_21_X64}" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=${JAVA_HOME_21_X64:-${JAVA_HOME_21_ARM64:-}}" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
           java -version
           ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/ndk"
@@ -374,17 +444,33 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.ci-bin
-          key: dx-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          key: dx-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
 
       - name: Build or reuse the locked Dioxus CLI
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/dioxus-cli-target
         run: bash scripts/ci-setup-dx.sh
 
+      # Save the CLI explicitly, rather than relying on the restore step's
+      # post-action: GitHub skips that post-step when the job fails early, so
+      # a job that failed downstream never cached the CLI it had just built —
+      # and every run rebuilt it from scratch (~10 min). This step runs even
+      # when a later step fails, so the next run starts warm.
+      #
+      # `if: always()` would also save a CLI from a *failed* build, which is
+      # why it is not used: the build step's own outcome decides.
+      - name: Save the locked Dioxus CLI
+        if: success()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.ci-bin
+          key: dx-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+
       - name: Build the release APK
-        # No `--target`: dx pins abiFilters to the build triple, and the default
-        # android triple is aarch64 — the ABI this arm64 AVD installs. The x86_64
-        # job this replaces had to override it only because its emulator was x86.
+        # `--target x86_64-linux-android`: dx pins abiFilters to the build
+        # triple, so the APK must be built for the ABI the x86_64 AVD
+        # installs. (The arm64 job this replaces needed no override because
+        # its emulator was arm64.)
         #
         # `--release` for the same reason `test/surfaces/android.ts` builds with
         # it: dx then still emits a gradle *debug* variant (nothing in-repo
@@ -393,15 +479,33 @@ jobs:
         # against the debug build's 952 MB uncompressed, which does not fit on the
         # emulator's /data. The surface looks for the release path first, so a
         # debug build here would be both wrong and ignored.
-        run: dx build --release --features e2e-seams --platform android
+        #
+        # Retried: the first Gradle fetch on a cold runner can be rate-limited
+        # by Maven Central (HTTP 429 "Too Many Requests"), which Gradle reports
+        # as "Repository … is disabled due to earlier error below" and then
+        # fails the whole build. That is a transient condition of the shared
+        # runner IP, not a defect in the project, so back off and try again —
+        # the second attempt usually lands (and the cache above means most
+        # runs never get here cold).
+        run: |
+          for attempt in 1 2 3; do
+            if dx build --release --features e2e-seams --platform android --target x86_64-linux-android; then
+              exit 0
+            fi
+            if [ "$attempt" = 3 ]; then
+              echo "::error::the android APK build failed after 3 attempts"
+              exit 1
+            fi
+            echo "::warning::the android APK build failed (attempt $attempt); retrying in 60s"
+            sleep 60
+          done
 
       - name: Boot one emulator and run the Android catalog in two serial partitions
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
-          # `google_apis_ps16k` = Google Play **services**, no Play **Store** app,
-          # and it is the only non-Store arm64 image Google publishes for the 37.x
-          # minor versions. That distinction is the one this app cares about: the
-          # Android QR scanner delegates to Play services
+          # `google_apis_ps16k` = Google Play **services**, no Play **Store** app.
+          # That distinction is the one this app cares about: the Android QR
+          # scanner delegates to Play services
           # (`play-services-code-scanner` → ML Kit `GmsBarcodeScanning`, whose
           # implementation "resides entirely within Google Play services"), while
           # the Store app is only needed for *install-time* module download — and
@@ -410,9 +514,13 @@ jobs:
           # machine's own AVD runs, so local and CI stay comparable; switch to
           # `google_apis_playstore_ps16k` only if a scenario ever exercises Play
           # itself (in-app updates, install-time module download).
+          #
+          # `arch: x86_64` matches the `--target` above and the x64 runner's
+          # KVM. The 16 KB page-size family has an x86_64 image for the same
+          # 37.x minor versions, so the page-size choice is preserved.
           api-level: '37.2'
           target: google_apis_ps16k
-          arch: arm64-v8a
+          arch: x86_64
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           emulator-boot-timeout: 600
@@ -422,34 +530,17 @@ jobs:
           # The remaining partition runs every other scenario once and reports
           # all of its failures together. One process per scenario keeps account,
           # app, and Veilid state isolated just as it does in the web catalog.
-          script: |
-            scenarios=$(node test/run.ts --list --names --surfaces android) || {
-              echo "::error::the harness could not list the Android catalog"
-              exit 1
-            }
-            if [ -z "$scenarios" ]; then
-              echo "::error::the registry named no Android scenario"
-              exit 1
-            fi
-            if ! grep -Fxq -- smoke <<< "$scenarios"; then
-              echo "::error::the Android catalog has no smoke fail-fast scenario"
-              exit 1
-            fi
-            echo "Android catalog: $scenarios"
-            echo "::group::fail-fast partition: smoke"
-            node test/run.ts --scenario smoke --surfaces android || exit 1
-            echo "::endgroup::"
-            failed=""
-            while read -r scenario; do
-              [ "$scenario" != smoke ] || continue
-              echo "::group::remaining partition: $scenario"
-              node test/run.ts --scenario "$scenario" --surfaces android || failed="$failed $scenario"
-              echo "::endgroup::"
-            done <<< "$scenarios"
-            if [ -n "$failed" ]; then
-              echo "::error::remaining-partition scenarios that failed:$failed"
-              exit 1
-            fi
+          #
+          # ONE line, and it calls a script file. `android-emulator-runner`
+          # splits its `script:` input into one `sh -c` call per LINE (its own
+          # `parseScript`), so a multi-line shell block here is shredded into
+          # fragments — a `|| {` on one line and its `}` on another become two
+          # independent commands, and the job dies with "Syntax error: end of
+          # file unexpected (expecting \"}\")" before it runs a single scenario.
+          # The script is POSIX shell, because the action runs it with
+          # `/usr/bin/sh` (dash), where a bash herestring (`<<<`) is parsed as a
+          # here-document and swallows the rest of the script.
+          script: bash scripts/ci-android-catalog.sh
 
       - name: Upload evidence
         if: always()

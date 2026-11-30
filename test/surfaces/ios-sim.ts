@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { definedEnv, exec, execBuffer, spawnLogged, type Captured } from '../lib/proc.ts';
 import { ensureBuilt, E2E_SEAM_FEATURE } from '../lib/build.ts';
 import { surfaceShotPath } from '../lib/run.ts';
-import { readIdentityMarker, readShareMarker, waitFor } from '../lib/wait.ts';
+import { readIdentityMarker, readShareMarker, sleep, waitFor } from '../lib/wait.ts';
 import type { Dict, SurfaceOptions } from '../lib/types.ts';
 
 const DX = join(process.env.HOME ?? '', '.cargo', 'bin', 'dx');
@@ -222,7 +222,24 @@ export class IosSimSurface {
     // carry the payload and make pairing succeed anyway. Wait until the app
     // is up (its first log line) before delivering the link.
     await this.waitForAppStart(peer);
-    await this.simctl(['openurl', this.udid, url], 30_000);
+    // One attempt can hang until the timeout with no diagnostic: a killed
+    // `execFile` reports exit code 1 with an empty stderr (CI run 46266584552,
+    // 2026-11-29 — `simctl openurl` sat 30 s while CoreSimulatorService was
+    // busy, then died silently). The call is one-shot and stateless, so a
+    // retry is safe; the `deep_link` marker wait still proves the app saw it.
+    let lastErr: unknown;
+    /* oxlint-disable no-await-in-loop -- a retry must observe the previous failure, and the settle between attempts must elapse */
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      try {
+        await this.simctl(['openurl', this.udid, url], 30_000);
+        return;
+      } catch (err) {
+        lastErr = err;
+        await sleep(5_000);
+      }
+    }
+    /* oxlint-enable no-await-in-loop */
+    throw lastErr;
   }
 
   /** Resolves once the app process is running (its console shows startup). */

@@ -97,6 +97,16 @@ fallback if a script needs the artifact path:
 `target/dx/po/debug/android/app/build/outputs/apk/debug/app-debug.apk` (locked `dx`
 revision `4b63317`).
 
+**The android triple follows the device, not the host.** `dx` pins `abiFilters` to the
+build triple, so an APK only installs on a device of the same ABI: this machine's AVD is
+arm64 (`aarch64-linux-android`), while the CI runner is x64, because GitHub's hosted
+arm64 fleet never exposes `/dev/kvm` and the emulator needs it
+([actions/runner-images#14062](https://github.com/actions/runner-images/issues/14062);
+see [.github/workflows/README-e2e.md](../.github/workflows/README-e2e.md) § Android on
+x86_64). The harness reads `ro.product.cpu.abi` off the attached device and passes the
+matching `--target`, so its own fallback build can never mismatch the device it is about
+to install on.
+
 Deliberately **not** adopted: Maestro (no physical iOS support, no macOS driver),
 Appium + WebDriverAgent (signing collision, see [Risks](#risks-and-gotchas)), an
 XCUITest project (starts a second build system for taps the URL/env channel already
@@ -602,6 +612,18 @@ the web side has no UDP at all. The S18 run on this Mac
 LocalNetwork domain (`event=net_locality local_network_ready=true … peers=0
 local_peers=0`), which is the lone-machine case the bullet above warns about, not a
 two-device proof.
+
+**S18 does not survive the CI runner.** The `net_locality` marker is emitted from a
+`Network` update, and the seam emits nothing at all until the first one arrives
+(`src/veilid/core/updates.rs` § `emit`). On a GitHub macOS runner the node never reached
+its bootstrap peers, so no `Network` update arrived, so no marker was emitted and the
+scenario timed out after 120 s — while the same scenario passes here in under 4 s and
+the marker shows the peer table filling in and the domain becoming ready. The macOS
+build on the runner never even logged an `e2e:` event. This is the runner's network, not
+the app, and it is why the `apple` job stays `continue-on-error`: S18 is asserted
+locally instead. The scenario itself is unchanged — nothing about it is weakened for CI.
+See [.github/workflows/README-e2e.md](../.github/workflows/README-e2e.md) §
+`S18` does not survive a windowless runner.
 
 ### Readiness is the app's DHT gate, not the process starting
 

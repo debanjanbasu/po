@@ -11,22 +11,55 @@
 // reads the rendered DOM — the channel that distinguishes a working first
 // screen from a frozen one (a screenshot cannot).
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, openSync, closeSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { exec, execBuffer } from '../lib/proc.ts';
-import { readIdentityMarker, waitFor } from '../lib/wait.ts';
+import { readIdentityMarker, sleep, waitFor } from '../lib/wait.ts';
 import { ensureBuilt, E2E_SEAM_FEATURE } from '../lib/build.ts';
 import { surfaceShotPath } from '../lib/run.ts';
 import type { Dict, SurfaceOptions } from '../lib/types.ts';
 
 const DX = join(process.env.HOME ?? '', '.cargo', 'bin', 'dx');
 const BUNDLE_ID = 'com.debanjanbasu.po';
+// The repo's previous bundle id, from before the rename to `po`. It lingers
+// on any AVD that was not wiped and holds a second copy of the app's data.
+const OLD_BUNDLE_ID = 'com.debanjanbasu.oo';
 // The launcher activity lives in the Dioxus-generated package, not the app
 // id's package: `MainActivity.kt` declares `package dev.dioxus.main`, so the
 // manifest names `dev.dioxus.main.MainActivity` under the `com.debanjanbasu.po`
 // app id. `${BUNDLE_ID}/.MainActivity` does not exist.
 const ACTIVITY = 'dev.dioxus.main.MainActivity';
 const AVD = 'Medium_Phone';
+
+/**
+ * The rust target triple matching the attached device's ABI.
+ *
+ * `dx` pins `abiFilters` to the build triple, so an APK only installs on a
+ * device of the same ABI. The CI runner is x64 (the only hosted fleet with
+ * KVM), while this machine's own AVD is arm64 — so the triple cannot be a
+ * constant. Read it from the device, and fall back to the host's own
+ * architecture when no device is up yet (the AVD is about to be booted, and
+ * it matches the host).
+ */
+async function androidTarget(): Promise<string> {
+  const devices = await exec('adb', ['devices'], { timeoutMs: 30_000, allowFail: true });
+  const attached = devices.stdout
+    .split('\n')
+    .filter((l) => l.endsWith('\tdevice'))
+    .map((l) => l.split('\t')[0]);
+  const serial = process.env.ANDROID_SERIAL ?? attached.find((l) => l.startsWith('emulator-')) ?? attached[0];
+  if (serial !== undefined) {
+    const abi = await exec('adb', ['-s', serial, 'shell', 'getprop', 'ro.product.cpu.abi'], {
+      timeoutMs: 30_000,
+      allowFail: true,
+    });
+    const name = abi.stdout.trim();
+    if (name === 'x86_64') return 'x86_64-linux-android';
+    if (name === 'arm64-v8a') return 'aarch64-linux-android';
+    if (name !== '') throw new Error(`android device ${serial} reports an unsupported ABI: ${name}`);
+  }
+  return process.arch === 'arm64' ? 'aarch64-linux-android' : 'x86_64-linux-android';
+}
 
 /**
  * The APK to install.
@@ -76,9 +109,15 @@ export async function create(
       // uncompressed, which does not fit on the emulator's /data. The seam
       // feature compiles in either way, so the harness gets its seams
       // without signing infra.
+      //
+      // `dx` pins `abiFilters` to the build triple, so the APK only installs
+      // on a device of the same ABI. Build for the device that is actually
+      // attached — an arm64 AVD on an arm64 host and an x86_64 AVD on the
+      // x64 CI runner are both real cases, and a mismatch fails the install
+      // with a message that looks like a signing problem.
       const res = await exec(
         DX,
-        ['build', '--release', '--features', E2E_SEAM_FEATURE, '--platform', 'android'],
+        ['build', '--release', '--features', E2E_SEAM_FEATURE, '--platform', 'android', '--target', await androidTarget()],
         { cwd: process.cwd(), timeoutMs: 2_400_000 },
       );
       if (res.code !== 0) throw new Error(`dx build android failed:\n${res.stderr}`);
@@ -98,6 +137,12 @@ export class AndroidSurface {
   private runCtx: { dir: string; note(m: string): void; rel(p: string): string; mask(t: string): string };
   private serial?: string;
   private logcat: { lines: string[]; stop(): void } | null = null;
+  // Whether *this* surface started the emulator. CI runs the catalog inside
+  // `android-emulator-runner`, which owns its emulator; killing that one
+  // would take away the job's device and force every later scenario to
+  // spawn its own behind the action's back. Only an emulator this surface
+  // started is this surface's to stop.
+  private spawnedEmulator = false;
   // The one DevTools page target, connected over adb on demand (see
   // `queryDom`). `null` = not connected yet; a dropped socket goes back to
   // `null`, so the next read re-resolves the pid → socket → port path.
@@ -127,14 +172,54 @@ export class AndroidSurface {
     return exec('adb', this.serialArgs(args), { timeoutMs });
   }
 
+  /**
+   * Install the APK, retrying only the transient device states.
+   *
+   * A device that is up can still refuse an install transiently — the package
+   * manager restarts, the adb transport drops a beat. Anything else
+   * (insufficient storage, a signature clash) is a real failure, and
+   * retrying it just delays the report.
+   */
+  private async installApk(): Promise<void> {
+    const TRANSIENT_INSTALL =
+      /waiting for device|device offline|device unauthorized|closed|broken pipe|error: device/iu;
+    /* oxlint-disable no-await-in-loop -- install retries must run one at a time against the device */
+    for (let attempt = 1; ; attempt += 1) {
+      const install = await exec('adb', this.serialArgs(['install', '--no-streaming', this.apk]), {
+        timeoutMs: 900_000,
+        allowFail: true,
+      });
+      if (install.code === 0) return;
+      const text = `${install.stdout}\n${install.stderr}`.trim();
+      if (attempt >= 3 || !TRANSIENT_INSTALL.test(text)) {
+        throw new Error(`adb install failed (exit ${install.code}, attempt ${attempt}):\n${text}`);
+      }
+      this.runCtx.note(`adb install attempt ${attempt} hit a transient device state; retrying`);
+    }
+    /* oxlint-enable no-await-in-loop */
+  }
+
   // oxlint-disable-next-line max-lines-per-function -- boot/install readiness is one ordered sequence
   async setup(): Promise<void> {
-    // Boot the AVD if no device is attached.
-    const devices = await this.adb(['devices'], 30_000);
-    const attached = devices.stdout.split('\n').filter((l) => l.endsWith('\tdevice')).length;
-    if (attached === 0) {
-      this.runCtx.note(`no adb device — booting emulator ${AVD}`);
-      spawnEmulator(AVD);
+    // Boot the AVD if no *live* emulator is attached.
+    //
+    // `adb devices` alone is not a liveness test: after teardown's
+    // `adb emu kill`, adb keeps the serial listed as `device` for a while
+    // even though the emulator is gone. Gating on that stale entry skips the
+    // spawn and runs the scenario against a dead device — which surfaces as
+    // an install/launch failure on one scenario and a fast "emulator is not
+    // running" on the next, with no connection between them.
+    //
+    // The probe asks the emulator itself (`adb shell true`), not the host
+    // process table: CI runs the catalog inside `android-emulator-runner`,
+    // which owns its emulator, and a host-side check that disagrees with the
+    // action's own view would make the harness spawn a second emulator behind
+    // the action's back.
+    const liveEmulator = await liveEmulatorSerial();
+    if (liveEmulator === undefined) {
+      this.runCtx.note(`no live emulator — booting ${AVD}`);
+      await spawnEmulator(AVD, this.runCtx.dir);
+      this.spawnedEmulator = true;
     }
     // Readiness is waited for on the device, not sampled from the host.
     //
@@ -155,51 +240,106 @@ export class AndroidSurface {
     // ANDROID_SERIAL, else the emulator (this surface's documented target),
     // else the only attached device. Taking whichever line adb lists first
     // would point uninstall/install/force-stop at a plugged-in physical phone.
+    //
+    // Among the emulators, take the first that *answers* — adb can list a dead
+    // one (a serial left behind by `adb emu kill`) alongside a live one, and
+    // picking the dead one would send the whole scenario to a corpse.
+    const emulatorSerials = attachedLines
+      .filter((l) => l.startsWith('emulator-'))
+      .map((l) => l.split('\t')[0]);
+    const live = await firstLiveSerial(emulatorSerials);
     const chosen =
-      process.env.ANDROID_SERIAL ?? attachedLines.find((l) => l.startsWith('emulator-')) ?? attachedLines[0];
-    this.serial = chosen?.split('\t')[0];
+      process.env.ANDROID_SERIAL ??
+      live ??
+      attachedLines.find((l) => !l.startsWith('emulator-'))?.split('\t')[0] ??
+      attachedLines[0]?.split('\t')[0];
+    this.serial = chosen;
     if (this.serial === undefined) throw new Error(`no adb device attached:\n${serials.stdout}`);
     if (attachedLines.length > 1) {
       this.runCtx.note(`adb devices: ${attachedLines.length} attached — targeting ${this.serial}`);
     }
     this.build['serial'] = this.serial;
-    await this.adb(
-      ['shell', 'while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 1; done'],
-      600_000,
-    );
+    // The device is not usable the moment `adb wait-for-device` returns: an
+    // emulator spends the first ~40 s of its boot `offline`, and its adb
+    // transport resets again while the system comes up. A shell command
+    // issued in that window fails with "device offline" or "error: closed",
+    // which is a transport state, not a boot failure — so retry the wait
+    // until the device actually answers. One attempt was enough only when
+    // the harness happened to attach after the boot window.
+    await this.waitForBoot();
     // `sys.boot_completed` is not install-readiness. Ask the package manager
     // that actually serves the install (`pm path android` is the cheapest call
     // that only answers once it is up), and let the device decide when.
     await this.adb(['shell', 'until pm path android >/dev/null 2>&1; do sleep 1; done'], 300_000);
-    // A debug APK is ~480 MB; an upgrade install needs room for both copies
-    // at once, and the emulator's /data cannot always hold them. Uninstall
-    // first — the emulator keeps no state worth keeping between runs, and
-    // the app's own data dir is isolated per run anyway (see `launch`).
-    await this.adb(['uninstall', BUNDLE_ID], 120_000).catch(() => {});
+    // The release APK is ~45 MB; an upgrade install needs room for both
+    // copies at once, and the emulator's /data cannot always hold them.
+    // Uninstall first — the emulator keeps no state worth keeping between
+    // runs, and the app's own data dir is isolated per run anyway (see
+    // `launch`).
+    //
+    // The repo's previous bundle id (`…po` → `…oo`) is uninstalled too: it
+    // survives every run on an AVD that was not wiped, and it holds a second
+    // copy of the app's data on a 6 GB partition.
+    await Promise.all(
+      [BUNDLE_ID, OLD_BUNDLE_ID].map((pkg) => this.adb(['uninstall', pkg], 120_000).catch(() => {})),
+    );
 
     // A device that is up can still refuse an install transiently — the
     // package manager restarts, the adb transport drops a beat. Retry only
     // those: anything else (insufficient storage, a signature clash) is a real
     // failure and retrying it just delays the report.
-    const TRANSIENT_INSTALL =
-      /waiting for device|device offline|device unauthorized|closed|broken pipe|error: device/iu;
-    /* oxlint-disable no-await-in-loop -- install retries must run one at a time against the device */
-    for (let attempt = 1; ; attempt += 1) {
-      const install = await exec('adb', this.serialArgs(['install', '--no-streaming', this.apk]), {
-        timeoutMs: 900_000,
-        allowFail: true,
-      });
-      if (install.code === 0) break;
-      const text = `${install.stdout}\n${install.stderr}`.trim();
-      if (attempt >= 3 || !TRANSIENT_INSTALL.test(text)) {
-        throw new Error(`adb install failed (exit ${install.code}, attempt ${attempt}):\n${text}`);
-      }
-      this.runCtx.note(`adb install attempt ${attempt} hit a transient device state; retrying`);
-    }
-    /* oxlint-enable no-await-in-loop */
+    await this.installApk();
     // Prime the LAN grant without a prompt (docs: pm grant). Without it the
     // activity blocks on the permission dialog and the app never starts.
     await this.adb(['shell', 'pm', 'grant', BUNDLE_ID, 'android.permission.ACCESS_LOCAL_NETWORK'], 30_000).catch(() => {});
+  }
+
+  /**
+   * Wait until the device answers a shell and reports `sys.boot_completed=1`.
+   *
+   * The wait runs over one long-lived `adb shell` session, so it dies with
+   * the transport whenever the emulator re-registers its serial mid-boot —
+   * "device offline", "error: closed", "broken pipe". Those are transport
+   * states, not boot failures: the device still comes up afterwards. Retry
+   * the whole wait, because the loop has to be re-entered on the new
+   * transport.
+   */
+  private async waitForBoot(): Promise<void> {
+    const TRANSIENT_TRANSPORT =
+      /device offline|device unauthorized|closed|broken pipe|error: device|not found|no devices\/emulators/iu;
+    const deadline = Date.now() + 600_000;
+    /* oxlint-disable no-await-in-loop -- each retry must reuse the new transport */
+    for (let attempt = 1; ; attempt += 1) {
+      const wait = await exec(
+        'adb',
+        this.serialArgs(['shell', 'while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 1; done']),
+        { timeoutMs: 300_000, allowFail: true },
+      );
+      if (wait.code === 0) return;
+      const text = `${wait.stdout}\n${wait.stderr}`.trim();
+      // Only a transport reset is retryable. Anything else (the wait itself
+      // timing out on a wedged emulator) is a real failure, and retrying it
+      // just delays the report.
+      if (!TRANSIENT_TRANSPORT.test(text)) {
+        throw new Error(`android boot wait failed (exit ${wait.code}, attempt ${attempt}):\n${text}`);
+      }
+      // A transport reset is only worth retrying while the emulator is still
+      // alive. When it has died — killed, or never started because its AVD
+      // lock was left behind — no retry can succeed, and spinning to the
+      // deadline hides a dead emulator behind ten minutes of "retrying".
+      if ((await liveEmulatorSerial()) === undefined) {
+        throw new Error(
+          `the android emulator is not running (attempt ${attempt}, exit ${wait.code}) — it died or never started:\n${text}`,
+        );
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(`android never finished booting (attempt ${attempt}, exit ${wait.code}):\n${text}`);
+      }
+      this.runCtx.note(`android boot wait attempt ${attempt} hit a transport reset; retrying`);
+      // The transport needs a moment to re-register before the next shell.
+      await sleep(2_000);
+    }
+    /* oxlint-enable no-await-in-loop */
   }
 
   /**
@@ -483,7 +623,17 @@ export class AndroidSurface {
     const dir = join(this.runCtx.dir, 'android');
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'logcat.log'), this.runCtx.mask(this.logs('a')));
+    // Only stop an emulator this surface started. CI runs the catalog inside
+    // `android-emulator-runner`, which owns its emulator; killing that one
+    // would take the job's device away and leave every later scenario
+    // without one.
+    if (!this.spawnedEmulator) return;
     await this.adb(['emu', 'kill'], 30_000).catch(() => {});
+    // `adb emu kill` asks the emulator to shut down; it does not wait for it.
+    // The next scenario's setup then sees a half-dead emulator — still
+    // listed by adb, already refusing commands — and fails against it.
+    // Wait for the process to actually be gone before returning.
+    await waitForEmulatorExit();
   }
 }
 
@@ -673,13 +823,30 @@ class CdpPage {
         params: { expression, returnByValue: true, awaitPromise: false },
       }),
     );
+    const { promise: timedOut, resolve: fireTimeout } = Promise.withResolvers<void>();
+    const timer = setTimeout(fireTimeout, 30_000);
     const raced = await Promise.race([
       promise.then((result) => ({ kind: 'result' as const, result })),
       this.closed.then(() => ({ kind: 'closed' as const })),
-    ]);
+      timedOut.then(() => {
+        return { kind: 'timeout' as const };
+      }),
+    ]).finally(() => {
+      clearTimeout(timer);
+    });
     this.pending.delete(id);
     if (raced.kind === 'closed') {
       throw new Error(`${this.peer}: DevTools socket closed before the response arrived`);
+    }
+    if (raced.kind === 'timeout') {
+      // A hung evaluate must not hang the run: a WebView that accepts the
+      // socket but never answers Runtime.evaluate, and never closes it,
+      // would otherwise wait forever (CI run 46281620395: the CDP note
+      // printed, then the job froze for its whole 240-minute budget). Close
+      // the socket so the caller's reconnect path re-resolves pid → socket →
+      // forward against a live page instead of this wedged one.
+      this.close();
+      throw new Error(`${this.peer}: DevTools Runtime.evaluate produced no response within 30s`);
     }
     return raced.result;
   }
@@ -694,17 +861,109 @@ class CdpPage {
   }
 }
 
-function spawnEmulator(name: string): void {
+async function spawnEmulator(name: string, runDir: string): Promise<void> {
   const emu = join(process.env.ANDROID_HOME ?? join(process.env.HOME ?? '', 'Library/Android/sdk'), 'emulator', 'emulator');
+  if ((await liveEmulatorSerial()) === undefined) clearStaleEmulatorState(name);
   // `-no-snapshot`: a restored snapshot already carries
   // `sys.boot_completed=1`, so readiness probes pass while the package manager
   // is still coming up — that is what let `adb install` race the device and
   // fail with "waiting for device". A cold boot costs ~40 s and is the only
   // state the harness can reason about; the emulator holds nothing worth
   // keeping between runs (its app data is per-run, see `launch`).
-  spawn(
-    emu,
-    ['-avd', name, '-no-window', '-no-snapshot', '-gpu', 'swiftshader_indirect', '-noaudio', '-no-boot-anim', '-camera-back', 'none'],
-    { detached: true, stdio: 'ignore' },
-  ).unref();
+  //
+  // The emulator's own output goes to a run-dir log rather than `ignore`:
+  // with stdout discarded, a launch that refuses to start (a stale AVD lock,
+  // a missing image) fails with nothing but "no device appeared", and the
+  // real reason is in a log nobody can read.
+  const logPath = join(runDir, 'emulator.log');
+  const log = openSync(logPath, 'a');
+  try {
+    spawn(
+      emu,
+      ['-avd', name, '-no-window', '-no-snapshot', '-gpu', 'swiftshader_indirect', '-noaudio', '-no-boot-anim', '-camera-back', 'none'],
+      { detached: true, stdio: ['ignore', log, log] },
+    ).unref();
+  } finally {
+    closeSync(log);
+  }
+}
+
+/**
+ * Drop the state a killed emulator leaves behind.
+ *
+ * The AVD's `multiinstance.lock` file is what a killed emulator leaves: it
+ * makes the next launch refuse to start ("already in use") — so no device
+ * ever appears and the boot wait has nothing to talk to. The lock holds no
+ * live state; it is a file the emulator creates and removes around its
+ * lifetime.
+ *
+ * The stale *adb listing* is handled elsewhere — the serial is resolved by
+ * probing which device actually answers, so a dead serial sitting in the
+ * listing no longer steals the fresh emulator's port. The adb server is
+ * deliberately left alone: CI runs the catalog inside
+ * `android-emulator-runner`, which owns its adb server, and restarting it
+ * there breaks the emulator the action is holding.
+ *
+ * Only safe when no emulator process is alive, which the caller checks.
+ */
+function clearStaleEmulatorState(name: string): void {
+  for (const lock of [
+    join(process.env.HOME ?? '', '.android', 'avd', `${name}.avd`, 'multiinstance.lock'),
+    join(process.env.ANDROID_HOME ?? join(process.env.HOME ?? '', 'Library/Android/sdk'), `avd/${name}.avd`, 'multiinstance.lock'),
+  ]) {
+    try {
+      rmSync(lock, { force: true });
+    } catch {
+      // A lock we cannot remove is the emulator's problem to report.
+    }
+  }
+}
+
+/**
+ * The serial of a live emulator, or `undefined` when there is none.
+ *
+ * "Live" means the device answers a shell command — not merely that adb
+ * lists it. After an `adb emu kill`, adb keeps the serial listed as `device`
+ * for a while even though the emulator is gone; asking the device itself is
+ * the only way to tell the two apart.
+ */
+async function liveEmulatorSerial(): Promise<string | undefined> {
+  const devices = await exec('adb', ['devices'], { timeoutMs: 30_000, allowFail: true });
+  const candidates = devices.stdout
+    .split('\n')
+    .filter((l) => l.endsWith('\tdevice'))
+    .map((l) => l.split('\t')[0])
+    .filter((s) => s.startsWith('emulator-'));
+  return firstLiveSerial(candidates);
+}
+
+/**
+ * The first of `serials` that answers a shell command.
+ *
+ * adb can list a dead device alongside a live one; only the live one answers.
+ */
+async function firstLiveSerial(serials: string[]): Promise<string | undefined> {
+  const probes = await Promise.all(
+    serials.map(async (serial) => {
+      const probe = await exec('adb', ['-s', serial, 'shell', 'true'], { timeoutMs: 20_000, allowFail: true });
+      return probe.code === 0 ? serial : undefined;
+    }),
+  );
+  return probes.find((s) => s !== undefined);
+}
+
+/**
+ * Wait for the emulator process to exit.
+ *
+ * `adb emu kill` asks the emulator to shut down; it does not wait for it. The
+ * next scenario's setup then sees a half-dead emulator — still listed by adb,
+ * already refusing commands — and fails against it.
+ */
+async function waitForEmulatorExit(): Promise<void> {
+  /* oxlint-disable no-await-in-loop -- a poll must observe each state in turn */
+  for (let i = 0; i < 60; i += 1) {
+    if ((await liveEmulatorSerial()) === undefined) return;
+    await sleep(500);
+  }
+  /* oxlint-enable no-await-in-loop */
 }

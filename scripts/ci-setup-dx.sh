@@ -30,10 +30,17 @@ fi
 
 # The cache key folds in Cargo.lock, so a restored CLI should already be this
 # revision; assert it instead of accumulating silent staleness.
+#
+# The version probe is guarded: a restored binary from another architecture
+# (the cache key is per-OS *and* per-arch, but a stale key from an older
+# workflow revision can still restore one) dies with "Exec format error", and
+# under `set -e` that would kill the step instead of reinstalling.
 reusable=false
 if [[ -x "$dx_bin" ]]; then
-  version="$("$dx_bin" --version)"
-  if [[ "$version" == *"${revision:0:7}"* ]]; then
+  version="$("$dx_bin" --version 2>/dev/null || true)"
+  if [[ -z "$version" ]]; then
+    echo "Cached dx does not run here (wrong architecture?); reinstalling" >&2
+  elif [[ "$version" == *"${revision:0:7}"* ]]; then
     reusable=true
     echo "Reusing $version"
   else

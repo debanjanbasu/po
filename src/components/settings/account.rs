@@ -194,7 +194,7 @@ pub fn Account() -> Element {
 
             // ── Danger zone: Delete account ──
             details { class: "collapse collapse-arrow border border-error/30 bg-base-200 rounded-box",
-                summary { class: "collapse-title text-error", "Danger Zone" }
+                summary { class: "collapse-title text-error", id: "danger-zone-summary", "Danger Zone" }
                 div { class: "collapse-content space-y-3",
                     p { class: "text-base-content/70",
                         "Permanently delete your account and all local device data. "
@@ -202,6 +202,7 @@ pub fn Account() -> Element {
                     }
                     button {
                         class: "btn btn-sm btn-error btn-outline btn-block",
+                        id: "account-delete-button",
                         disabled: busy,
                         onclick: move |_| phase.set(AccountPhase::DeleteConfirm),
                         span {
@@ -229,6 +230,7 @@ pub fn Account() -> Element {
                 div { class: "modal-action flex gap-2",
                     button {
                         class: "btn btn-sm",
+                        id: "account-delete-cancel",
                         disabled: phase() == AccountPhase::Deleting,
                         autofocus: true,
                         onclick: {
@@ -243,6 +245,7 @@ pub fn Account() -> Element {
                     button {
                         r#type: "button",
                         class: "btn btn-sm btn-error",
+                        id: "account-delete-confirm",
                         disabled: phase() == AccountPhase::Deleting,
                         onclick: move |_| {
                             let dialog_id = delete_dialog_id.clone();

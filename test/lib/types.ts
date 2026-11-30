@@ -48,6 +48,12 @@ export type DomOp =
   | { readText: [key: string, selector: string] }
   | { readCount: [key: string, selector: string] }
   /**
+   * Read an input's `value` property. An `<input>` (date, text, number) has
+   * no inner text, so `readText` returns "" for it; the value is what the
+   * field actually holds — used by S20 for the DOB read-back.
+   */
+  | { readValue: [key: string, selector: string] }
+  /**
    * Reload the document. A fresh page is the only way to prove that state
    * *persisted* rather than merely stayed in memory — used by S13 for the
    * theme and for the post-logout session check.

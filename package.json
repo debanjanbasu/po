@@ -28,7 +28,7 @@
     "@types/node": "^26.6.11",
     "astro": "^7.4.13",
     "daisyui": "^5.8.3",
-    "oxlint": "^1.95.0",
+    "oxlint": "^1.96.0",
     "oxlint-tsgolint": "^7.0.2009",
     "playwright": "^1.65.1",
     "tailwindcss": "^4.3.5",

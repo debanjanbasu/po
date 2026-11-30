@@ -26,6 +26,20 @@ WAIT="${LOCK_WAIT:-900}"
 WAITED=0
 
 while ! mkdir "$LOCK" 2>/dev/null; do
+    # Reclaim a lock whose owner is gone. A SIGKILLed run leaves the lock
+    # behind (its trap never runs), and every later run then waits the full
+    # LOCK_WAIT on a dead holder — a suite looks hung at scenario zero.
+    # Only a pid that is provably dead is reclaimed; a live owner is never
+    # touched, and a lock without an owner record is left alone (an older
+    # writer cannot be proven dead).
+    if [ -f "$LOCK/owner" ]; then
+        holder="$(sed -n 's/.* pid=\([0-9][0-9]*\).*/\1/p' "$LOCK/owner")"
+        if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+            echo "run-locked: reclaiming $LOCK from dead pid $holder ($(cat "$LOCK/owner"))" >&2
+            rm -rf "$LOCK"
+            continue
+        fi
+    fi
     if [ "$WAITED" -ge "$WAIT" ]; then
         echo "run-locked: gave up after ${WAIT}s waiting for $LOCK" >&2
         if [ -f "$LOCK/owner" ]; then

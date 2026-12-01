@@ -56,6 +56,12 @@ const SCENARIOS: ScenarioEntry[] = [
   // profile's one editable field. Both are single-peer DOM flows.
   { ...(await import('./S19.ts')), minPeers: 1 },
   { ...(await import('./S20.ts')), minPeers: 1 },
+  // LAN locality across a real pairing: the web anchor signs in and shares
+  // once, two native joiners pair from that one share, and each then reports
+  // its observed LAN peers. Needs a real LAN (both joiners on one Wi-Fi): the
+  // anchor is web, so the joiners must be native surfaces for the verdict to
+  // mean anything (S21.ts header).
+  { ...(await import('./S21.ts')), minPeers: 3 },
 ];
 
 export default SCENARIOS;

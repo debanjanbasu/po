@@ -126,6 +126,11 @@ web only (`S18`: a web peer cannot observe LAN locality). Nothing else changes a
 - `S18` (LAN locality) runs on the native surfaces only: it records a skip for every web
   peer, because WASM Veilid has no UDP and shares the host's network stack, so a web
   peer's locality fields say nothing about this LAN.
+- `S21` (LAN locality across a pairing) pairs **two native joiners of one web-anchored
+  account from a single share** (`--surfaces web,macos,ios-device` or `web,macos,ios-sim`),
+  then records each native peer's observed LAN-peer count. The verdict is a recorded
+  observation, never a hard assert: whether Veilid forms a direct LAN flow between paired
+  devices is what the run measures (see the S21 header for the transport reasoning).
 - **A skip is not a pass.** A step a surface cannot run is recorded, never thrown
   (`support.ts::skip`) — a native peer has no `signIn`, so `S3` legitimately skips there.
   `result.json` carries `skipped` next to `ok`, and `run.log` ends with

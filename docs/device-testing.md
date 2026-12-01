@@ -275,6 +275,7 @@ brackets.
 | QR | the share QR round-trips | the rendered QR decodes back to the exact share URL handed to the joiner (`qr` / `qr_decode_failed`) |
 | S17 | Pair a device, then message it: the joiner pairs from the pairing alone (S1's flow), and the DOM surface's second context holds the counterpart account the conversation is with (`minPeers: 3` — the first surface takes the extra peer, `test/run.ts::planOwnership`) | `message_sent`, `message_delivered` and `queue_drained` on the counterpart, `message_received` naming the same `msg_id` on the PAIRED device — the messaging path S3 cannot reach on a surface with no typing channel. The paired device sends the invite itself (a contact deep link is its only outbound chat action: the adder's path needs no accept click, and a device with no DOM cannot press Accept), and the return direction is driven by `po://send?…` where the joiner has no typing channel — the same assertions as the DOM joiner's, refused-or-accepted by `deep_link_send` — recording a SKIP only for a surface with neither channel |
 | S18 | Launch on the local network (native surfaces only) | `event=net_locality` with `local_network_ready=true` — the node reached its LocalNetwork routing domain — and the count of recently-accessed peers sitting on a LAN address (`local_peers`), inferred from the peer table's observed addresses: the API exposes no per-peer routing domain, transport or route kind, so this is the strongest locality claim the app can honestly make |
+| S21 | LAN locality across a real pairing: the web anchor signs in and shares ONCE, two native joiners pair from that same share, the account converges for a heartbeat-plus settle, then each native joiner reports its `net_locality` | `local_network_ready=true` on every native joiner (the S18 assertion, per joiner), plus a RECORDED `local_peers` verdict — `>0` means a direct LAN flow formed between the paired devices; `0` is an observation, not a failure (signal fan-out rides public-internet private routes, so a LAN flow is not guaranteed; the scenario measures whether it happens, see the S21 header) |
 
 **S10–S13 and S16 are single-peer feature flows**, not tandem scenarios. They need no
 second device and drive the app through the generic `dom` op (`test/lib/types.ts::DomOp`),
@@ -611,7 +612,11 @@ the web side has no UDP at all. The S18 run on this Mac
 (`test/runs/2026-11-11T105227Z-S18-macos/`) is a single host: its node reached its own
 LocalNetwork domain (`event=net_locality local_network_ready=true … peers=0
 local_peers=0`), which is the lone-machine case the bullet above warns about, not a
-two-device proof.
+two-device proof. **S21** is the instrument for exactly this question: it pairs two
+native joiners of one web-anchored account from a single share and records each
+joiner's observed `local_peers` — run it whenever two Apple surfaces are on the same
+Wi-Fi (`node test/run.ts --scenario S21 --surfaces web,macos,ios-device`). The verdict
+is recorded, not asserted, for the transport reasons in its header.
 
 **S18 does not survive the CI runner.** The `net_locality` marker is emitted from a
 `Network` update, and the seam emits nothing at all until the first one arrives

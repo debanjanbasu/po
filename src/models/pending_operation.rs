@@ -60,6 +60,56 @@ pub fn seed_next_id(next_id: u64) {
     ID_COUNTER.fetch_max(next_id, Ordering::AcqRel);
 }
 
+/// Groups op types that share the same DHT record.
+///
+/// Lane scheduling and sync-surface registration both key off this family;
+/// see [`OpType::family`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OpFamily {
+    Identity,
+    Conversation,
+    System,
+}
+
+/// Which persisted sync surface backs an [`OpType`], if any.
+///
+/// Ops with [`RegisteredSurface::None`] are dispatched to a composite or
+/// non-CRDT handler instead of the unified `publish_registered_op` path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RegisteredSurface {
+    /// No registered surface.
+    None,
+    /// `SyncProfile` subkey.
+    Profile,
+    /// `SyncSecurity` subkey.
+    Security,
+    /// `AppState` identity subkey.
+    AppState,
+    /// `TotpTokenList` child record.
+    Totp,
+    /// `ConversationIndex` child record.
+    ConversationIndex,
+    /// `ContactList` child record.
+    ContactList,
+}
+
+/// Static per-[`OpType`] registration.
+///
+/// One table entry replaces parallel per-type match arms for family, display
+/// name, identity requirement, and sync-surface registration. Serialization is
+/// unaffected: the `OpType` ordinals and cap'n proto mapping are unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct OpRegistration {
+    /// DHT record family shared with sibling ops.
+    pub family: OpFamily,
+    /// Human-readable label.
+    pub display_name: &'static str,
+    /// Whether enqueueing requires an established DHT identity.
+    pub requires_identity: bool,
+    /// Registered sync surface, or [`RegisteredSurface::None`].
+    pub surface: RegisteredSurface,
+}
+
 /// Type of sync operation to execute against the DHT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OpType {
@@ -85,23 +135,139 @@ impl OpType {
         self as u8
     }
 
+    /// Every [`OpType`] variant, in declaration order.
+    pub const ALL: [Self; 13] = [
+        Self::Profile,
+        Self::Security,
+        Self::ProfileAndSecurity,
+        Self::AppState,
+        Self::Totp,
+        Self::Chat,
+        Self::ChatContacts,
+        Self::CreateIdentity,
+        Self::ReencryptSubkeys,
+        Self::DictPublish,
+        Self::ConvFeedSync,
+        Self::ConvRecordCreate,
+        Self::ConvInviteSignal,
+    ];
+
+    /// Static registration for this op type.
+    ///
+    /// Single source of truth for family, display name, identity requirement,
+    /// and sync-surface registration; parallel per-type match arms delegate
+    /// here. Serialization and dispatch order are unchanged.
+    #[must_use]
+    pub const fn registration(self) -> OpRegistration {
+        match self {
+            Self::Profile => OpRegistration {
+                family: OpFamily::Identity,
+                display_name: "Profile",
+                requires_identity: true,
+                surface: RegisteredSurface::Profile,
+            },
+            Self::Security => OpRegistration {
+                family: OpFamily::Identity,
+                display_name: "Security",
+                requires_identity: true,
+                surface: RegisteredSurface::Security,
+            },
+            Self::ProfileAndSecurity => OpRegistration {
+                family: OpFamily::Identity,
+                display_name: "Profile+Security",
+                requires_identity: true,
+                surface: RegisteredSurface::None,
+            },
+            Self::AppState => OpRegistration {
+                family: OpFamily::System,
+                display_name: "App State",
+                requires_identity: true,
+                surface: RegisteredSurface::AppState,
+            },
+            Self::Totp => OpRegistration {
+                family: OpFamily::Identity,
+                display_name: "TOTP",
+                requires_identity: true,
+                surface: RegisteredSurface::Totp,
+            },
+            Self::Chat => OpRegistration {
+                family: OpFamily::Conversation,
+                display_name: "Chat",
+                requires_identity: true,
+                surface: RegisteredSurface::ConversationIndex,
+            },
+            Self::ChatContacts => OpRegistration {
+                family: OpFamily::Identity,
+                display_name: "Contacts",
+                requires_identity: true,
+                surface: RegisteredSurface::ContactList,
+            },
+            Self::CreateIdentity => OpRegistration {
+                family: OpFamily::Identity,
+                display_name: "Identity",
+                requires_identity: false,
+                surface: RegisteredSurface::None,
+            },
+            Self::ReencryptSubkeys => OpRegistration {
+                family: OpFamily::Identity,
+                display_name: "Re-encrypt",
+                requires_identity: true,
+                surface: RegisteredSurface::None,
+            },
+            Self::DictPublish => OpRegistration {
+                family: OpFamily::System,
+                display_name: "Dictionary sync",
+                requires_identity: true,
+                surface: RegisteredSurface::None,
+            },
+            Self::ConvFeedSync => OpRegistration {
+                family: OpFamily::Conversation,
+                display_name: "Feed sync",
+                requires_identity: true,
+                surface: RegisteredSurface::None,
+            },
+            Self::ConvRecordCreate => OpRegistration {
+                family: OpFamily::Conversation,
+                display_name: "Conv bootstrap",
+                requires_identity: true,
+                surface: RegisteredSurface::None,
+            },
+            Self::ConvInviteSignal => OpRegistration {
+                family: OpFamily::Conversation,
+                display_name: "Invite signal",
+                requires_identity: true,
+                surface: RegisteredSurface::None,
+            },
+        }
+    }
+
+    /// DHT record family shared with sibling ops (conflict-free lane grouping).
+    #[must_use]
+    pub const fn family(self) -> OpFamily {
+        self.registration().family
+    }
+
+    /// Registered sync surface, or [`RegisteredSurface::None`].
+    #[must_use]
+    pub const fn registered_surface(self) -> RegisteredSurface {
+        self.registration().surface
+    }
+
+    /// Dedup shape: how many keys identify this op for queue squashing.
+    ///
+    /// Only [`OpType::ConvInviteSignal`] is a two-key [`DedupKind::Invite`];
+    /// every other op is [`DedupKind::Single`].
+    #[must_use]
+    pub const fn dedup_kind(self) -> DedupKind {
+        match self {
+            Self::ConvInviteSignal => DedupKind::Invite,
+            _ => DedupKind::Single,
+        }
+    }
+
     #[must_use]
     pub const fn display_name(self) -> &'static str {
-        match self {
-            Self::Profile => "Profile",
-            Self::Security => "Security",
-            Self::ProfileAndSecurity => "Profile+Security",
-            Self::AppState => "App State",
-            Self::Totp => "TOTP",
-            Self::Chat => "Chat",
-            Self::ChatContacts => "Contacts",
-            Self::CreateIdentity => "Identity",
-            Self::ReencryptSubkeys => "Re-encrypt",
-            Self::DictPublish => "Dictionary sync",
-            Self::ConvFeedSync => "Feed sync",
-            Self::ConvRecordCreate => "Conv bootstrap",
-            Self::ConvInviteSignal => "Invite signal",
-        }
+        self.registration().display_name
     }
 
     /// Whether enqueueing this operation requires an established DHT identity.
@@ -113,7 +279,7 @@ impl OpType {
     /// *creates* that identity and therefore enqueues unconditionally.
     #[must_use]
     pub const fn requires_identity(self) -> bool {
-        !matches!(self, Self::CreateIdentity)
+        self.registration().requires_identity
     }
 }
 
@@ -132,6 +298,18 @@ capnp_enum_convert!(OpType => pending_operation_capnp::OpType {
     ConvRecordCreate,
     ConvInviteSignal,
 });
+
+/// Dedup shape for an [`OpType`]: how many keys identify a queued op.
+///
+/// Drives [`PendingOperation::dedup_target`]; registered alongside the rest of
+/// [`OpType::registration`] instead of hardcoding a per-type check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DedupKind {
+    /// One target key.
+    Single,
+    /// Two keys: recipient peer + conversation manifest (invite retry).
+    Invite,
+}
 
 /// What distinguishes one queued op from another for the same account and
 /// op type.
@@ -247,13 +425,13 @@ impl PendingOperation {
     #[must_use]
     pub fn dedup_target(&self) -> Option<DedupTarget> {
         let target = self.target_key.clone()?;
-        if self.op_type != OpType::ConvInviteSignal {
-            return Some(DedupTarget::Target(target));
+        match self.op_type.dedup_kind() {
+            DedupKind::Single => Some(DedupTarget::Target(target)),
+            DedupKind::Invite => Some(DedupTarget::Invite {
+                peer: target,
+                manifest: self.target_subkey.clone().unwrap_or_else(|| Arc::from("")),
+            }),
         }
-        Some(DedupTarget::Invite {
-            peer: target,
-            manifest: self.target_subkey.clone().unwrap_or_else(|| Arc::from("")),
-        })
     }
 
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
@@ -327,5 +505,105 @@ impl PendingOperation {
             }
         })
         .map(|(op, _version)| op)
+    }
+}
+
+#[cfg(test)]
+mod registration_parity_tests {
+    use super::*;
+
+    /// Registration must reproduce the previously hand-maintained per-type
+    /// match arms exactly (family, display name, identity, sync surface).
+    #[test]
+    fn registration_parity() {
+        use OpFamily::{Conversation, Identity, System};
+        use RegisteredSurface::{
+            AppState, ContactList, ConversationIndex, None, Profile, Security, Totp,
+        };
+
+        let cases: [(OpType, OpFamily, &str, bool, RegisteredSurface); 13] = [
+            (OpType::Profile, Identity, "Profile", true, Profile),
+            (OpType::Security, Identity, "Security", true, Security),
+            (
+                OpType::ProfileAndSecurity,
+                Identity,
+                "Profile+Security",
+                true,
+                None,
+            ),
+            (OpType::AppState, System, "App State", true, AppState),
+            (OpType::Totp, Identity, "TOTP", true, Totp),
+            (OpType::Chat, Conversation, "Chat", true, ConversationIndex),
+            (
+                OpType::ChatContacts,
+                Identity,
+                "Contacts",
+                true,
+                ContactList,
+            ),
+            (OpType::CreateIdentity, Identity, "Identity", false, None),
+            (OpType::ReencryptSubkeys, Identity, "Re-encrypt", true, None),
+            (OpType::DictPublish, System, "Dictionary sync", true, None),
+            (OpType::ConvFeedSync, Conversation, "Feed sync", true, None),
+            (
+                OpType::ConvRecordCreate,
+                Conversation,
+                "Conv bootstrap",
+                true,
+                None,
+            ),
+            (
+                OpType::ConvInviteSignal,
+                Conversation,
+                "Invite signal",
+                true,
+                None,
+            ),
+        ];
+
+        assert_eq!(OpType::ALL.len(), 13);
+        for (op, family, display, requires_identity, surface) in cases {
+            let reg = op.registration();
+            assert_eq!(reg.family, family, "family for {op:?}");
+            assert_eq!(reg.display_name, display, "display_name for {op:?}");
+            assert_eq!(
+                reg.requires_identity, requires_identity,
+                "requires_identity for {op:?}"
+            );
+            assert_eq!(reg.surface, surface, "surface for {op:?}");
+            assert_eq!(op.family(), family, "family() for {op:?}");
+            assert_eq!(op.display_name(), display, "display_name() for {op:?}");
+            assert_eq!(
+                op.requires_identity(),
+                requires_identity,
+                "requires_identity() for {op:?}"
+            );
+            assert_eq!(
+                op.registered_surface(),
+                surface,
+                "registered_surface() for {op:?}"
+            );
+            assert!(OpType::ALL.contains(&op), "ALL contains {op:?}");
+        }
+    }
+
+    /// Registered surfaces are exactly the six `publish_registered_op` arms.
+    #[test]
+    fn registered_surface_parity() {
+        let registered: Vec<OpType> = OpType::ALL
+            .into_iter()
+            .filter(|op| op.registered_surface() != RegisteredSurface::None)
+            .collect();
+        assert_eq!(
+            registered,
+            vec![
+                OpType::Profile,
+                OpType::Security,
+                OpType::AppState,
+                OpType::Totp,
+                OpType::Chat,
+                OpType::ChatContacts,
+            ]
+        );
     }
 }

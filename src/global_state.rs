@@ -12,11 +12,50 @@ use crate::{
 
 use dioxus::prelude::*;
 
+/// UI theme preference. Persisted storage stores `as_str()` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Theme {
+    /// Follow the platform `prefers-color-scheme`.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Theme {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    #[must_use]
+    pub fn from_persisted(value: &str) -> Self {
+        match value {
+            "light" => Self::Light,
+            "dark" => Self::Dark,
+            _ => Self::System,
+        }
+    }
+
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::System => Self::Light,
+            Self::Light => Self::Dark,
+            Self::Dark => Self::System,
+        }
+    }
+}
+
 static NAV_BAR_ITEMS: GlobalSignal<Vec<NavItemData>> = Signal::global(Vec::new);
 
 static LAST_ACTIVE_ROUTE: GlobalSignal<String> = Signal::global(String::new);
 
-static THEME: GlobalSignal<String> = Signal::global(|| "system".to_owned());
+static THEME: GlobalSignal<Theme> = Signal::global(Theme::default);
 
 static NETWORK_STATUS: GlobalSignal<NetworkStatus> = Signal::global(NetworkStatus::default);
 
@@ -33,8 +72,8 @@ pub fn last_active_route() -> &'static GlobalSignal<String> {
     &LAST_ACTIVE_ROUTE
 }
 
-/// UI theme preference: `"system"` (default), `"light"`, or `"dark"`.
-pub fn theme() -> &'static GlobalSignal<String> {
+/// UI theme preference.
+pub fn theme() -> &'static GlobalSignal<Theme> {
     &THEME
 }
 

@@ -13,11 +13,13 @@ mod activity_panels;
 mod activity_timeline_row;
 mod error_toast;
 mod post_register;
+mod window_chrome;
 
 pub use activity_bar::{ActivityBar, TOP_STRIP_PADDING};
 pub use activity_modal::ActivityModal;
 pub use error_toast::ErrorToast;
 pub use post_register::PostRegister;
+pub use window_chrome::{WINDOW_FULLSCREEN, WindowChrome};
 
 /// Typed overlay currently presented on top of the app shell.
 ///

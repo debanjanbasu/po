@@ -251,22 +251,82 @@ textarea,
     }
 }
 
-/* The drag strip: the band is the title bar. A press anywhere on it that is
-   not a control moves the window; a double click maximizes, as on any title
-   bar. It and the caption cluster sit above every other overlay — a modal
-   must not be able to hide the way out of the window. */
-.window-chrome {
+/* The band itself: the window's furniture, in one row. The window's own
+   buttons sit at the left, the drag strip in the middle, the app's status at
+   the right — so the top-right corner belongs to the window rather than to a
+   strip floating over the page.
+
+   The host is the band's positioned ancestor. It spans the window's top edge
+   and is as tall as the band, so in full screen it stays put as the band
+   slides up out of the way — and, being the ancestor of both, it is what the
+   pointer has to reach for the band to come back. */
+.window-chrome-host {
+    position: fixed;
+    inset: 0 0 auto 0;
+    height: var(--window-chrome-height);
+    z-index: 1200;
+}
+
+.window-chrome-band {
+    display: flex;
+    align-items: stretch;
     height: var(--window-chrome-height);
 }
 
-.window-caption-cluster {
-    height: var(--window-chrome-height);
+/* The drag strip: the band's middle. A press on it moves the window; a double
+   click maximizes, as on any title bar. */
+.window-chrome-bar {
+    flex: 1 1 auto;
+    min-width: 0;
 }
 
 .window-caption-button {
     width: 2.75rem;
     display: grid;
     place-items: center;
+}
+
+/* Full screen: the band folds up out of the window and the page takes back
+   the room it held. `data-revealed` is set by the window chrome when the
+   pointer reaches the top of the window, which is what brings the band back.
+
+   The band is hidden with `visibility`, not `display`, so it keeps its place
+   in the layout and the pointer can still cross into it once it is up — the
+   band does not fold away under the pointer mid-move. */
+[data-window-fullscreen="true"] .window-chrome-band {
+    visibility: hidden;
+    transform: translateY(-100%);
+    transition:
+        transform 120ms ease-out,
+        visibility 0s linear 120ms;
+}
+
+[data-window-fullscreen="true"][data-revealed="true"] .window-chrome-band {
+    visibility: visible;
+    transform: translateY(0);
+    transition:
+        transform 120ms ease-out,
+        visibility 0s;
+}
+
+/* The page takes the room the band held once it is folded away. */
+[data-window-fullscreen="true"][data-window-chrome="desktop"] .activity-bar {
+    top: max(0.5rem, env(safe-area-inset-top));
+}
+
+[data-window-fullscreen="true"][data-window-chrome="desktop"] .top-strip-padding {
+    padding-top: calc(max(0.5rem, env(safe-area-inset-top)) + 2rem);
+}
+
+[data-window-fullscreen="true"][data-window-chrome="desktop"] .centered-page-full {
+    padding-top: max(1rem, env(safe-area-inset-top));
+}
+
+@media (orientation: landscape) {
+    [data-window-fullscreen="true"][data-window-chrome="desktop"] .dock {
+        top: 0;
+        height: 100%;
+    }
 }
 
 /* Linux's undecorated window has no frame left to grab, so these four-pixel

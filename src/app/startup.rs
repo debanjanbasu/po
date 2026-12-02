@@ -6,7 +6,7 @@ use tokio::try_join;
 
 use crate::{
     compression::{codec, samples},
-    global_state::{last_active_route, nav_bar_items, theme},
+    global_state::{Theme, last_active_route, nav_bar_items, theme},
     helpers::spawn,
     models::app_state::AppState,
     platform::{deep_link, device_id},
@@ -77,7 +77,11 @@ async fn run_local_init() -> Result<()> {
         },
     )?;
     if let Some(guest_theme_val) = guest_theme {
-        theme().write().clone_from(&guest_theme_val);
+        let next = Theme::from_persisted(&guest_theme_val);
+        let mut current = theme().write();
+        if *current != next {
+            *current = next;
+        }
     }
     // Restore a remembered account, but only into an untouched session:
     // this init loop retries on failure, so by the time a retry succeeds the
@@ -145,8 +149,9 @@ pub fn hydrate_app_state_signals(state: &AppState) {
     if *nav_bar_items().peek() != new_nav {
         nav_bar_items().write().clone_from(&new_nav);
     }
-    if !state.theme.is_empty() && theme().peek().as_str() != state.theme {
-        theme().write().clone_from(&state.theme);
+    let next_theme = Theme::from_persisted(&state.theme);
+    if *theme().peek() != next_theme {
+        *theme().write() = next_theme;
     }
     // Only hydrate once: once LAST_ACTIVE_ROUTE is non-empty (set by router or
     // prior hydration), never overwrite it with persisted state.

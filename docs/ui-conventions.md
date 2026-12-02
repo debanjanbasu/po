@@ -40,6 +40,10 @@ Theme preference (`"system"` / `"light"` / `"dark"`) is stored in `THEME`, persi
 
 ---
 
+## Theme
+
+`crate::global_state::Theme` is `System`/`Light`/`Dark`; `ThemeSelector` persists reactive changes. Persisted app/guest storage keeps `system`/`light`/`dark`, migrating unknown values to `System`.
+
 ## DaisyUI (Current Best Practices)
 
 Reference: [DaisyUI Documentation](https://daisyui.com)
@@ -255,16 +259,27 @@ page draws the band that replaces them.
 
 ### The desktop band belongs to the window
 
-`WindowChrome` (`src/components/shared/window_chrome.rs`) draws what a frame
+`WindowChrome` (`src/components/overlays/window_chrome.rs`) draws what a frame
 used to: a strip across the top that moves the window and maximizes it on a
-double click, the minimize/maximize/close cluster — the same three buttons in
-the same place on every desktop, so the window does not move when the app
-crosses platforms — and, on Linux, the resize edges.
+double click, the window's own buttons, and — on Linux — the resize edges.
 
-Its geometry is `overrides.css`'s (`.window-chrome`,
-`.window-caption-cluster`, `.window-resize-edge`), and the shell marks those
-builds with `data-window-chrome="desktop"` (`WINDOW_CHROME` in
-`src/app/shell.rs`). Four rules hang off that attribute, because the band
+The band reads left to right: **the window's own buttons first** (close,
+minimize, maximize, full screen), then the drag strip in the middle, then **the
+app's status at the right**. The buttons are at the left because they belong
+to the window, not to the app: they are the same four in the same place on
+every desktop, so the window does not move when the app crosses platforms.
+
+The status at the band's right end is the same `StatusControls` component the
+floating strip carries elsewhere (`src/components/overlays/activity_bar.rs`),
+so on a desktop the top-right corner belongs to the window's furniture instead
+of floating over the page, and the band and the strip can never disagree about
+what the status says. `DESKTOP_BAND` (`window_chrome.rs`) is the one place
+that decides which of the two homes the controls are in.
+
+Its geometry is `overrides.css`'s (`.window-chrome-host`,
+`.window-chrome-band`, `.window-caption-button`, `.window-resize-edge`), and
+the shell marks those builds with `data-window-chrome="desktop"` (`WINDOW_CHROME`
+in `src/app/shell.rs`). Four rules hang off that attribute, because the band
 belongs to the window rather than to a page: the activity bar, the space pages
 reserve for it (`.top-strip-padding`), full-screen pages' own top inset and
 the landscape rail all move down by `--window-chrome-height`. Change the band's
@@ -282,6 +297,29 @@ Two platform differences are real and the code says so where it matters:
 - Windows and macOS still hit-test their own frame edges; Linux does not, so
   the page draws four-pixel edges that ask the window manager for the resize on
   the press itself, the way a compositor expects.
+
+### Full screen gives the page the whole window
+
+The band's full-screen button puts the window into tao's borderless full
+screen; F11 does the same on Windows and Linux (macOS keeps its own
+Ctrl+Cmd+F, which the system handles for any window). The band then folds up
+out of the window and the page takes back the room it held.
+
+Two things make the fold usable rather than a trap:
+
+- **The way back is a pointer move.** The window chrome watches the pointer's
+  position and brings the band back when it reaches the top edge
+  (`REVEAL_ZONE_PX`). The band is hidden with `visibility`, not `display`, so
+  it keeps its place in the layout and the pointer can cross into it once it
+  is up — the band does not fold away under the pointer mid-move.
+- **The status is never unreachable.** While the band is folded, the floating
+  strip carries the status controls again, so the app's status moves to the
+  strip rather than disappearing with the band. The two homes are exclusive —
+  the status is never in both places at once.
+
+The window owns the full-screen state; `WINDOW_FULLSCREEN` carries it to the
+page, and the shell stamps `data-window-fullscreen` on the root element for
+`overrides.css` to read.
 
 ### Phones that change shape
 
@@ -312,6 +350,12 @@ belongs to the window's own chrome instead, which is why the bar starts below
 page scroll container, which keeps page headers and any other top-right control
 clear of the bar without each page inventing its own offset. If the bar's
 control row changes height, change the rule, not the pages.
+
+On desktop the strip carries only the banner: the status controls live in the
+window band instead (see above), so the app's status is part of the window's
+furniture rather than floating over the page. The strip takes the controls
+back only in full screen, where the band is folded away. `DESKTOP_BAND` and
+`WINDOW_FULLSCREEN` decide that, in `window_chrome.rs`.
 
 Full-screen `CenteredPage` routes (auth, PIN gate) sit outside `NavLayout` and
 keep their own top inset; their content is centered, so the strip stays empty.

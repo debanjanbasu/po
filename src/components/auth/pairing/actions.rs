@@ -9,7 +9,6 @@ use thiserror::Error;
 use veilid_core::RecordKey;
 
 use crate::{
-    components::auth::LatestAttemptController,
     config::e2e,
     helpers::async_utils::now_epoch_secs,
     models::{app_state::AppState, pending_operation::OpType},
@@ -91,7 +90,7 @@ impl PairDeviceError {
 pub(super) fn reset_pair_state(
     mut scan_error: Signal<Option<Cow<'static, str>>>,
     mut pair_error: Signal<Option<Cow<'static, str>>>,
-    pair_attempt: LatestAttemptController,
+    mut pair_attempt: Action<(PairAttempt,), ()>,
 ) {
     if scan_error.peek().is_some() {
         scan_error.set(None);
@@ -99,11 +98,12 @@ pub(super) fn reset_pair_state(
     if pair_error.peek().is_some() {
         pair_error.set(None);
     }
-    if pair_attempt.is_busy() {
+    if pair_attempt.pending() {
         // The in-flight attempt is dropped because its inputs changed or a
         // newer attempt replaced it: rejected as superseded.
         e2e::event!("pairing_rejected", reason = "superseded");
-        pair_attempt.reset(clear_pending_admission_effects);
+        pair_attempt.reset();
+        clear_pending_admission_effects();
         pairing_sync_status::clear_active();
     }
 }

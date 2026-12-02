@@ -86,7 +86,7 @@ pub fn use_persist_app_state() {
             .iter()
             .map(|i| i.id.as_str().to_string())
             .collect();
-        let theme = theme().read().clone();
+        let theme = *theme().read();
 
         // Reactive read: when restore completes, the effect re-runs and
         // persists anything changed during the gated window.
@@ -107,6 +107,7 @@ pub fn use_persist_app_state() {
         spawn(async move {
             if let Err(e) = mutate::<AppState, ()>(&ctx, |state| {
                 let route_changed = persist_route && state.last_active_route != last_active_route;
+                let theme = theme.as_str().to_owned();
                 let changed = state.nav_order != nav_order || route_changed || state.theme != theme;
                 if !changed {
                     return Ok(MutationResult::unchanged(()));

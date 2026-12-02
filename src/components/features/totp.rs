@@ -1,7 +1,10 @@
 //! TOTP (Time-based One-Time Password) page.
 
+use std::time::Duration;
+
 use anyhow::anyhow;
 use dioxus::prelude::*;
+use dioxus::timers::sleep;
 
 use crate::{
     components::shared::{
@@ -10,7 +13,7 @@ use crate::{
     },
     config::ui::{SHARE_FEEDBACK_MS, SUCCESS_TOAST_MS as TOAST_AUTO_DISMISS_MS},
     helpers::{
-        async_utils::{now_epoch_millis, now_epoch_secs, sleep_ms},
+        async_utils::{now_epoch_millis, now_epoch_secs},
         spawn,
     },
     models::totp::{TotpTokenData, TotpTokenList, parse_totp_uri},
@@ -30,9 +33,8 @@ const COUNTDOWN_UPDATE_INTERVAL_MS: u64 = 1000;
 fn use_totp_second_tick(enabled: Memo<bool>) -> Signal<u64> {
     let mut tick = use_signal(now_epoch_secs);
 
-    // `use_resource` tracks the memo reactively, cancelling the prior loop when
-    // tokens disappear and starting a fresh mounted-scoped loop when they
-    // arrive later.
+    // Wall-clock second alignment + cancellation: `use_resource` cancels the
+    // prior task on re-run/scope drop; sleep until just after next second.
     use_resource(move || {
         let enabled = enabled();
         async move {
@@ -44,7 +46,7 @@ fn use_totp_second_tick(enabled: Memo<bool>) -> Signal<u64> {
                 let wait_ms = COUNTDOWN_UPDATE_INTERVAL_MS
                     .saturating_sub(now_epoch_millis() % COUNTDOWN_UPDATE_INTERVAL_MS)
                     .max(1);
-                sleep_ms(wait_ms).await;
+                sleep(Duration::from_millis(wait_ms)).await;
                 tick.set(now_epoch_secs());
             }
         }

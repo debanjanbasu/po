@@ -16,9 +16,11 @@ use crate::{
         startup::{hydrate_app_state_signals, run_app_init},
     },
     chat::{invite::restore_pending_invites_for_current_session, record::retry_failed_hydrations},
-    components::{ActivityBar, ActivityModal, ErrorToast, WindowChrome},
+    components::{
+        ActivityBar, ActivityModal, ErrorToast, WindowChrome, overlays::WINDOW_FULLSCREEN,
+    },
     compression::{recompression::spawn_recompressor, trainer::spawn_trainer},
-    global_state::theme,
+    global_state::{Theme, theme},
     helpers::{spawn, store_lock::lock_store},
     models::app_state::AppState,
     nonfatal,
@@ -76,18 +78,22 @@ fn FontFace() -> Element {
 pub fn App() -> Element {
     #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
     {
-        use_future(move || async move {
-            loop {
-                native_bridge::wait_activity_change().await;
-                foreground_catchup();
-                deep_link::refresh_pending_action_if_empty();
-            }
+        use_hook(move || {
+            spawn(async move {
+                loop {
+                    native_bridge::wait_activity_change().await;
+                    foreground_catchup();
+                    deep_link::refresh_pending_action_if_empty();
+                }
+            });
         });
-        use_future(move || async move {
-            loop {
-                native_bridge::wait_background().await;
-                background_flush();
-            }
+        use_hook(move || {
+            spawn(async move {
+                loop {
+                    native_bridge::wait_background().await;
+                    background_flush();
+                }
+            });
         });
     }
 
@@ -120,15 +126,21 @@ pub fn App() -> Element {
 
     // Derive the DaisyUI data-theme value from the THEME signal.
     // "system" → no attribute (CSS prefers-color-scheme handles it).
-    let data_theme = use_memo(move || match theme().read().as_str() {
-        "light" => Some("bumblebee"),
-        "dark" => Some("bumblebee-dark"),
-        _ => None,
+    let data_theme = use_memo(move || match *theme().read() {
+        Theme::Light => Some("bumblebee"),
+        Theme::Dark => Some("bumblebee-dark"),
+        Theme::System => None,
     });
 
+    // The window's full-screen state, as the root element's marker. Read
+    // through a memo so the shell re-renders when the window changes state.
+    let window_fullscreen = use_memo(move || *WINDOW_FULLSCREEN.read());
+
     // Startup initialization runs in the background while routing remains live.
-    use_future(move || async move {
-        Box::pin(run_app_init()).await;
+    use_hook(move || {
+        spawn(async move {
+            Box::pin(run_app_init()).await;
+        });
     });
 
     // Persist theme globally so it survives refresh before login/registration.
@@ -136,7 +148,7 @@ pub fn App() -> Element {
     // default "system" before startup hydration can load saved settings.
     let mut theme_persistence_armed = use_signal(|| false);
     use_effect(move || {
-        let theme_val = theme().read().clone();
+        let theme_val = theme().read().as_str().to_owned();
         if !*theme_persistence_armed.peek() {
             theme_persistence_armed.set(true);
             return;
@@ -234,6 +246,9 @@ pub fn App() -> Element {
             // chrome band is reserved by `overrides.css`, which is the only
             // place that knows how tall it is. Empty off desktop.
             "data-window-chrome": WINDOW_CHROME,
+            // Marks the full-screen window: the band folds away and the page
+            // takes back the room it held.
+            "data-window-fullscreen": if window_fullscreen() { "true" } else { "false" },
             ErrorBoundary {
                 handle_error: move |error: ErrorContext| rsx! {
                     ErrorToast { error }

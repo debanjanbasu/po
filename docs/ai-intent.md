@@ -1,10 +1,12 @@
 # AI Intent Design
 
-**Status:** The vocabulary, confidence policy, and dispatcher are implemented in
-`src/ai/`. The classifier (TypeSafe function calling) and the `Ai` screen that
-hosts it are still future work — the screen remains a Coming soon placeholder.
-This document is the contract: the vocabulary, safety classification, and
-TypeSafe mapping are fixed before the model lands.
+**Status:** The vocabulary, confidence policy, dispatcher, and renderable
+outcomes are implemented in `src/ai/`. The `Ai` screen
+(`src/components/features/ai.rs`) is a **local-only** surface: it resolves text
+with a small deterministic keyword matcher and renders the resulting outcome —
+it never calls a model and never dispatches. The TypeSafe classifier (function
+calling) is still future work. This document is the contract: the vocabulary,
+safety classification, and TypeSafe mapping are fixed before the model lands.
 
 **Owns:** the `Intent` vocabulary and its TypeSafe function-calling mapping.
 `src/ai/intent.rs` holds the vocabulary and policy; `src/ai/dispatch.rs` maps a
@@ -55,7 +57,7 @@ pub enum Intent {
     // Chat
     SendMessage { to: String, text: String },
     OpenConversation { key: String },
-    AddContact { username: String },
+    AddContact { username: String, dht_key: String },
     AcceptInvite { key: String },
     RejectInvite { key: String },
     RetryContact { key: String },
@@ -123,9 +125,14 @@ enough.
 
 ## Mapping to the existing intent layer
 
-`po` already has a proto-intent pattern: `DeepLinkAction` + `PENDING_ACTION`
-in `src/platform/deep_link/mod.rs`, consumed by an owner screen. The AI
-`Intent` enum is the generalization of that pattern across the whole app:
+`po` has a proto-intent pattern in `src/platform/deep_link/mod.rs`, consumed
+by an owner screen. `DeepLinkAction` is unified with `Intent`: `PENDING_ACTION`
+holds `Option<Intent>`, deep links parse into typed intents
+(pairing link → `Intent::AcceptPairing`, contact link → `Intent::AddContact`,
+`po://send` link → `Intent::SendMessage`; `Intent::StartPairing` is the
+no-payload pairing counterpart), and the designated `DeepLinkOwner`
+(`NavLayout` / `Pairing`) claims the pending intent. The AI `Intent` enum is
+the generalization of that pattern across the whole app:
 
 - `dispatch(Intent)` applies the confidence policy, spawns durable work via
   `spawn_session_scoped` (epoch fencing), and routes failures to
@@ -163,3 +170,61 @@ confirmation, spawns session-scoped work, and routes failures to
 chat-send and account-lifecycle intents map to their existing typed actions.
 Classifier output, the remaining per-intent action mappings, and the `Ai`
 screen integration land with the AI capability itself.
+
+### Renderable outcomes (P0.8)
+
+`dispatch` resolves every intent through `ResolvedIntent::outcome` and passes
+the resulting `IntentOutcome` to `handle_outcome`. All four variants are
+renderable through `src/ai/dispatch.rs`; none is `warn!`-only and no intent is
+silently dropped:
+
+- `IntentOutcome::Done` → renderable `"Done."`.
+- `IntentOutcome::NeedsConfirmation(intent)` → renderable confirmation message;
+  `requires_confirmation` is `true` and `intent` is returned for a surface to
+  display. Destructive intents are never auto-dispatched.
+- `IntentOutcome::Clarification(question)` → renderable follow-up question.
+- `IntentOutcome::NotSupported` → renderable `"Not supported."`; unimplemented
+  intents resolve here instead of a silent no-op.
+
+`render_outcome(&IntentOutcome) -> IntentOutcomeRendering` produces the display
+data; `handle_outcome(&IntentOutcome) -> IntentOutcomeRendering` returns it.
+`IntentOutcomeRendering` has `message`, `requires_confirmation`, and `intent`.
+No shared buttons or routes are edited to render this.
+
+Confidence policy is unchanged: `CONFIDENCE_THRESHOLD` (`0.75`),
+`CLARIFY_THRESHOLD` (`0.5`), `ESCALATE_THRESHOLD` (`0.3`), `is_destructive`,
+and `is_read_only` are kept. Dispatch captures a `SessionGuard` before async
+work, spawns durable work with `spawn_session_scoped`, checks `guard.commit`
+before rendering, and routes action failures to `report_nonfatal` (rendered as
+`NotSupported`); stale-session work is dropped rather than written.
+
+### Destructive intents
+
+`LogOut`, `DeleteAccount`, `DeleteTotp`, `DismissAllDeadLetters`, and
+`RejectInvite` require explicit user confirmation before any action. They
+surface as `IntentOutcome::NeedsConfirmation` before any action runs and are
+not auto-dispatched. `is_destructive` lists exactly these intents.
+
+### Event-driven retries
+
+`RetryContact`, `RetryOperation`, and `RetryAllDeadLetters` are not destructive
+and are not read-only. They are event-driven:
+
+- `RetryContact { key }` retries a pending contact through
+  `chat::session_flow::retry_pending_contact` (`spawn_session_scoped`,
+  `SessionGuard`-fenced); a missing contact resolves as `NotSupported`.
+- `RetryOperation { id }` calls `sync::pending_ops::retry_from_dead_letter`,
+  notifying the event-driven sync queue; a non-numeric id resolves as
+  `NotSupported`.
+- `RetryAllDeadLetters` calls `sync::pending_ops::retry_all_dead_letters`,
+  notifying the event-driven sync queue.
+
+### Unified (P0.9)
+
+`DeepLinkAction` in `src/platform/deep_link/mod.rs` is removed; deep links
+parse into `Intent`, `PENDING_ACTION` holds `Option<Intent>`, and the owning
+screen consumes it via `consume_pending_action`, `has_pending_pairing`,
+`take_pending_action`, and `use_claimed_action`. `DeepLinkOwner`, `po://`,
+`https://po-ai.pages.dev`, Apple launch handlers, `send_from_deep_link`, the
+renderable outcomes (P0.8), and `SessionGuard` fencing (P0.4) are unchanged.
+Shared buttons/routes are not edited.

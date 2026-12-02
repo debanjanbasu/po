@@ -1,11 +1,11 @@
 //! `ShareModeSection` — existing-device side of pairing: build the QR/PIN share
 //! payload and track beacon milestones until the peer completes admission.
 
-use dioxus::prelude::*;
+use dioxus::{CapturedError, prelude::*};
 
 use crate::{
     components::{
-        auth::{LatestAttemptController, use_countdown, use_latest_attempt_controller},
+        auth::use_seconds_countdown,
         shared::{QrShareCard, RetryButton, Spinner, SpinnerSize, use_form_field_manual},
     },
     config,
@@ -28,7 +28,7 @@ type RemotePairStatus = Option<(BeaconMilestone, String)>;
 /// cleared (which also clears the activity-bar mirror).
 fn reset_share(
     mut share_data: Signal<Option<PairingShare>>,
-    share_attempt: LatestAttemptController,
+    mut share_attempt: Action<(String,), ()>,
     mut hold_armed: Signal<bool>,
 ) {
     share_data.set(None);
@@ -39,15 +39,14 @@ fn reset_share(
 
 #[component]
 pub(super) fn ShareModeSection() -> Element {
-    let mut share_data = use_signal(|| None::<PairingShare>);
+    let share_data = use_signal(|| None::<PairingShare>);
     let mut share_password = use_form_field_manual("", false, validate_password_msg);
     let mut share_pw_error = use_signal(|| false);
     let mut share_gen_error = use_signal(|| None::<String>);
     let mut last_password_attempt = use_signal(|| None::<String>);
-    let mut remaining_secs = use_countdown(0);
+    let remaining_secs = use_seconds_countdown(0);
     let remaining_expired = use_memo(move || remaining_secs() == 0);
-    let share_attempt = use_latest_attempt_controller();
-    let mut qr_generation = use_signal(|| 0_u32);
+    let qr_generation = use_signal(|| 0_u32);
     // Validated milestone of the device pairing against this QR, derived
     // from the beacon globals (DHT-watch push lands there — the activity
     // bar derives from the same source).
@@ -56,8 +55,59 @@ pub(super) fn ShareModeSection() -> Element {
     // Post-expiry hold: armed when the TTL lapses while the other device is
     // mid-sync, so progress stays visible instead of vanishing.
     let mut hold_armed = use_signal(|| false);
-    let mut hold_secs = use_countdown(0);
+    let mut hold_secs = use_seconds_countdown(0);
     let hold_expired = use_memo(move || hold_secs() == 0);
+
+    let mut share_attempt = use_action(move |password: String| {
+        let share_password_value = share_password.value;
+        let mut share_pw_error = share_pw_error;
+        let mut share_gen_error = share_gen_error;
+        let mut publish_warning = publish_warning;
+        let mut hold_armed = hold_armed;
+        let mut share_data = share_data;
+        let mut remaining_secs = remaining_secs;
+        let mut qr_generation = qr_generation;
+        async move {
+            // QR share generation rides Dioxus `use_action`: calling again
+            // auto-cancels the superseded in-flight generation, only the
+            // latest result is kept, `pending()` replaces manual `busy`, and a
+            // superseded attempt cannot land a stale QR. Snapshot equality +
+            // `SessionGuard`-free `SESSION` re-check keep stale results out.
+            let is_current = || {
+                share_password_value.peek().as_str() == password
+                    && SESSION.peek().authenticated_user().is_some()
+            };
+            let result = generate_share(&password).await;
+            if !is_current() {
+                return Ok::<(), CapturedError>(());
+            }
+            match result {
+                Ok(ShareGenerationResult::WrongPassword) => share_pw_error.set(true),
+                Ok(ShareGenerationResult::NotOnboarded) => {
+                    share_gen_error.set(Some(
+                        "Your identity hasn't been published to the network yet. Connect online to complete setup before pairing."
+                            .to_string(),
+                    ));
+                }
+                Ok(ShareGenerationResult::Ready(data)) => {
+                    share_pw_error.set(false);
+                    publish_warning.set(None);
+                    hold_armed.set(false);
+                    pairing_beacon::register_active_share(data.pairing_id, data.generated_at);
+                    share_data.set(Some(data));
+                    remaining_secs.set(config::e2e::pairing_ttl_secs());
+                    qr_generation.with_mut(|value| *value = value.wrapping_add(1));
+                }
+                Err(e) => {
+                    report_nonfatal("auth.pairing", "Failed to generate pairing payload", &e);
+                    share_gen_error.set(Some(
+                        "Unable to generate pairing data right now. Please try again.".to_string(),
+                    ));
+                }
+            }
+            Ok(())
+        }
+    });
 
     // Teardown. At TTL expiry the QR is dead, but if the other device is
     // mid-sync the UI must not vanish — the user would close the app while
@@ -143,7 +193,7 @@ pub(super) fn ShareModeSection() -> Element {
     });
     // Auto-generate pairing QR when a valid password is entered.
     use_effect(move || {
-        if share_data.read().is_some() || !(share_password.is_valid)() || share_attempt.is_busy() {
+        if share_data.read().is_some() || !(share_password.is_valid)() || share_attempt.pending() {
             return;
         }
         let password = (share_password.value)();
@@ -157,43 +207,7 @@ pub(super) fn ShareModeSection() -> Element {
         if *share_pw_error.peek() {
             share_pw_error.set(false);
         }
-        let attempt_id = share_attempt.begin();
-        share_attempt.replace_task(spawn(async move {
-            let is_current = || {
-                share_attempt.matches(attempt_id)
-                    && share_password.value.peek().as_str() == password
-                    && SESSION.peek().authenticated_user().is_some()
-            };
-            let result = generate_share(&password).await;
-            if !is_current() {
-                return;
-            }
-            match result {
-                Ok(ShareGenerationResult::WrongPassword) => share_pw_error.set(true),
-                Ok(ShareGenerationResult::NotOnboarded) => {
-                    share_gen_error.set(Some(
-                        "Your identity hasn't been published to the network yet. Connect online to complete setup before pairing."
-                            .to_string(),
-                    ));
-                }
-                Ok(ShareGenerationResult::Ready(data)) => {
-                    share_pw_error.set(false);
-                    publish_warning.set(None);
-                    hold_armed.set(false);
-                    pairing_beacon::register_active_share(data.pairing_id, data.generated_at);
-                    share_data.set(Some(data));
-                    remaining_secs.set(config::e2e::pairing_ttl_secs());
-                    qr_generation.with_mut(|value| *value = value.wrapping_add(1));
-                }
-                Err(e) => {
-                    report_nonfatal("auth.pairing", "Failed to generate pairing payload", &e);
-                    share_gen_error.set(Some(
-                        "Unable to generate pairing data right now. Please try again.".to_string(),
-                    ));
-                }
-            }
-            share_attempt.finish(attempt_id);
-        }));
+        share_attempt.call(password);
     });
 
     let share_guard = share_data.read();
@@ -293,7 +307,7 @@ pub(super) fn ShareModeSection() -> Element {
                     }
                 }
             }
-            if share_attempt.is_busy() {
+            if share_attempt.pending() {
                 div {
                     class: "flex items-center justify-center gap-2 text-base-content/70 mt-2",
                     "aria-live": "polite",

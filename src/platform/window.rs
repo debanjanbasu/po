@@ -5,9 +5,14 @@
 //! mobile that means the system bars are hidden (`native/android/MainActivity.kt`,
 //! `native/apple/Info.ios.plist`, and [`ios_window`] below); on desktop the
 //! window is **borderless** and the page draws the band, the caption buttons
-//! and the drag strip itself (`components::shared::window_chrome`, geometry in
-//! `overrides.css`). This module owns the native half: what each platform's
+//! and the drag strip itself (`components::overlays::window_chrome`, geometry
+//! in `overrides.css`). This module owns the native half: what each platform's
 //! window must stop drawing for that to be true.
+//!
+//! The phones get no window furniture either, and that is not a gap: Android
+//! tablets and iPadOS run the app full screen like a phone (their own
+//! multitasking and split-screen windows belong to the OS, not to the app),
+//! so the caption buttons exist only on the desktops.
 //!
 //! Every desktop gets the same result, but not through the same flag, because
 //! what a window can give up differs:

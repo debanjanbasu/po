@@ -4,7 +4,7 @@ use crate::{
     components::{
         settings::shell::{SettingsCard, SettingsPage},
         shared::{
-            AsyncButton, FeedbackKind, FormFeedback, ModalDialog, ThemeDropdown,
+            AsyncButton, FeedbackKind, FormFeedback, ModalDialog, ThemeSelector,
             close_modal_dialog, use_modal_dialog_id,
         },
     },
@@ -129,7 +129,7 @@ pub fn Account() -> Element {
                         div { "Appearance" }
                         div { "Theme" }
                     }
-                    ThemeDropdown {}
+                    ThemeSelector {}
                 }
             }
 

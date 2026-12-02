@@ -7,8 +7,7 @@
 //! action payload. Apple launch handlers are installed before the event
 //! loop runs so cold URLs survive until the reactive app state is ready.
 
-use std::sync::Arc;
-
+use crate::ai::Intent;
 use crate::config;
 use crate::platform::share_urls::{self, ShareUrl};
 #[cfg(any(target_os = "ios", target_os = "macos"))]
@@ -72,37 +71,21 @@ pub enum DeepLinkOwner {
     Pairing,
 }
 
-/// Parsed deep-link action retained until the owning screen consumes it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum DeepLinkAction {
-    AddContact {
-        username: Arc<str>,
-        dht_key: Arc<str>,
-    },
-    Pair {
-        payload: Arc<str>,
-    },
-    /// Harness-only send: [`config::deep_link::SEND_SCHEME`] carries a message
-    /// into `contact`'s conversation. The channel a surface with no typing
-    /// channel sends through; refused unless [`config::e2e::enabled`] is on.
-    SendMessage {
-        contact: Arc<str>,
-        text: Arc<str>,
-    },
-}
+/// Parsed deep-link intent retained until the owning screen consumes it.
+///
+/// Deep links are unified with [`Intent`]: the pending action is a typed
+/// [`Intent`], consumed by the designated [`DeepLinkOwner`] screen.
+static PENDING_ACTION: GlobalSignal<Option<Intent>> = Signal::global(|| None);
 
-impl DeepLinkAction {
-    const fn owner(&self) -> DeepLinkOwner {
-        match self {
-            Self::AddContact { .. } | Self::SendMessage { .. } => DeepLinkOwner::NavLayout,
-            Self::Pair { .. } => DeepLinkOwner::Pairing,
-        }
+/// Designated screen owner for a deep-link intent.
+const fn intent_owner(intent: &Intent) -> DeepLinkOwner {
+    match intent {
+        Intent::AcceptPairing { .. } | Intent::StartPairing => DeepLinkOwner::Pairing,
+        _ => DeepLinkOwner::NavLayout,
     }
 }
 
-static PENDING_ACTION: GlobalSignal<Option<DeepLinkAction>> = Signal::global(|| None);
-
-/// Reads `take_pending_url()` once, parses it into a [`DeepLinkAction`], and stores
+/// Reads `take_pending_url()` once, parses it into an [`Intent`], and stores
 /// the result. Call this during startup hydration before any component can
 /// consume the URL.
 ///
@@ -138,7 +121,7 @@ pub fn refresh_pending_action_if_empty() -> bool {
     consume_pending_action()
 }
 
-/// Returns whether any parsed deep-link action is still queued for its owning
+/// Returns whether any parsed deep-link intent is still queued for its owning
 /// screen.
 pub fn has_pending_action() -> bool {
     PENDING_ACTION.read().is_some()
@@ -146,16 +129,19 @@ pub fn has_pending_action() -> bool {
 
 /// Returns whether a pairing deep link is pending consumption.
 pub fn has_pending_pairing() -> bool {
-    matches!(*PENDING_ACTION.read(), Some(DeepLinkAction::Pair { .. }))
+    matches!(
+        *PENDING_ACTION.read(),
+        Some(Intent::AcceptPairing { .. } | Intent::StartPairing)
+    )
 }
 
-/// Consumes the queued deep-link action only if `owner` is its designated
-/// screen owner. Mismatched owners leave the action pending.
-pub fn take_pending_action(owner: DeepLinkOwner) -> Option<DeepLinkAction> {
+/// Consumes the queued deep-link intent only if `owner` is its designated
+/// screen owner. Mismatched owners leave the intent pending.
+pub fn take_pending_action(owner: DeepLinkOwner) -> Option<Intent> {
     if PENDING_ACTION
         .peek()
         .as_ref()
-        .is_some_and(|action| action.owner() == owner)
+        .is_some_and(|intent| intent_owner(intent) == owner)
     {
         PENDING_ACTION.write().take()
     } else {
@@ -166,9 +152,9 @@ pub fn take_pending_action(owner: DeepLinkOwner) -> Option<DeepLinkAction> {
 /// Dioxus hook that claims the queued deep link for exactly one screen owner.
 ///
 /// The native event pump updates reactive pending state. Claiming or finishing
-/// an action wakes consumers directly, without a separate refresh counter.
-pub fn use_claimed_action(owner: DeepLinkOwner) -> Signal<Option<DeepLinkAction>> {
-    let mut claimed_action = use_signal(|| None::<DeepLinkAction>);
+/// an intent wakes consumers directly, without a separate refresh counter.
+pub fn use_claimed_action(owner: DeepLinkOwner) -> Signal<Option<Intent>> {
+    let mut claimed_action = use_signal(|| None::<Intent>);
     use_effect(move || {
         let pending = has_pending_action();
         if claimed_action.read().is_some() {
@@ -192,7 +178,7 @@ pub fn use_claimed_action(owner: DeepLinkOwner) -> Signal<Option<DeepLinkAction>
 ///
 /// shortcut: the query values are read verbatim (no percent-decoding), so a
 /// `text` containing `&` or `#` truncates; upgrade if the harness needs them.
-fn parse_send_action(url: &str) -> Option<DeepLinkAction> {
+fn parse_send_action(url: &str) -> Option<Intent> {
     if !config::e2e::enabled() {
         return None;
     }
@@ -208,23 +194,23 @@ fn parse_send_action(url: &str) -> Option<DeepLinkAction> {
         }
     }
     let (contact, text) = (contact?, text?);
-    (!contact.is_empty() && !text.is_empty()).then(|| DeepLinkAction::SendMessage {
-        contact: Arc::from(contact),
-        text: Arc::from(text),
+    (!contact.is_empty() && !text.is_empty()).then(|| Intent::SendMessage {
+        to: contact.to_string(),
+        text: text.to_string(),
     })
 }
 
-fn parse_action(url: &str) -> Option<DeepLinkAction> {
+fn parse_action(url: &str) -> Option<Intent> {
     if let Some(action) = parse_send_action(url) {
         return Some(action);
     }
     match share_urls::parse_share_url(url)? {
-        ShareUrl::Contact { username, dht_key } => Some(DeepLinkAction::AddContact {
-            username: Arc::<str>::from(username.as_ref()),
-            dht_key: Arc::<str>::from(dht_key.as_ref()),
+        ShareUrl::Contact { username, dht_key } => Some(Intent::AddContact {
+            username: username.into_owned(),
+            dht_key: dht_key.into_owned(),
         }),
-        ShareUrl::Pairing { payload } => Some(DeepLinkAction::Pair {
-            payload: Arc::<str>::from(payload.as_ref()),
+        ShareUrl::Pairing { payload } => Some(Intent::AcceptPairing {
+            payload: payload.into_owned(),
         }),
     }
 }

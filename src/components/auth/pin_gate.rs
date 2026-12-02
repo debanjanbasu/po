@@ -18,9 +18,9 @@ use crate::{
         validation::validate_pin_msg,
     },
 };
-use dioxus::{logger::tracing::warn, prelude::*};
+use dioxus::{CapturedError, logger::tracing::warn, prelude::*};
 
-use super::use_countdown;
+use super::use_seconds_countdown;
 
 fn cooldown_remaining(until: u64) -> u64 {
     until.saturating_sub(now_epoch_secs())
@@ -31,6 +31,13 @@ fn pending_user_matches(expected: &str) -> bool {
         .peek()
         .pending_user()
         .is_some_and(|user| user.username() == expected)
+}
+
+/// Input tuple for one PIN verification attempt.
+struct PinAttempt {
+    name: String,
+    pin: String,
+    pending: User,
 }
 
 /// Unified error state for the PIN gate — replaces separate `error: bool` +
@@ -64,9 +71,8 @@ pub fn PinGate() -> Element {
     let default_hint = validate_pin_msg("").unwrap_or_default();
     let mut pin_handle = use_form_field_manual("", true, validate_pin_msg);
     let mut pin_error = use_signal(|| None::<PinError>);
-    let lock_remaining = use_countdown(0);
+    let lock_remaining = use_seconds_countdown(0);
     let lock_expired = use_memo(move || lock_remaining() == 0);
-    let mut verifying = use_signal(|| false);
     let pending_username = use_memo(|| SESSION.read().pending_user().map(User::username_arc));
     let username = pending_username().unwrap_or_default();
 
@@ -127,26 +133,25 @@ pub fn PinGate() -> Element {
         pin_handle.is_dirty.set(true);
     });
 
-    use_effect(move || {
-        if !should_verify() || verifying() {
-            return;
-        }
-        let Some(pending) = SESSION.peek().pending_user().cloned() else {
-            return;
-        };
-        let name = pending.username().to_string();
-        let guard = session::SessionGuard::capture();
-        let attempt = (pin_handle.value)();
-        pin_error.set(None);
-        verifying.set(true);
-        spawn(async move {
-            let result = user::verify_pin(&name, &attempt).await;
+    // PIN verification async attempt rides Dioxus `use_action`: `pending()`
+    // replaces the manual `verifying` busy flag, calling again auto-cancels a
+    // superseded in-flight verification, and only the latest result is kept.
+    // Session safety is unchanged: `SessionGuard` is captured before `.await`,
+    // re-checked, plus PIN snapshot equality and `pending_user_matches`, before
+    // any admission; `complete_admission` advances the epoch and fences its own
+    // `SESSION` commit. A superseded attempt cannot mutate `SESSION`.
+    let mut pin_attempt = use_action(move |attempt: PinAttempt| {
+        let pin_handle = pin_handle;
+        let lock_remaining = lock_remaining;
+        async move {
+            let PinAttempt { name, pin, pending } = attempt;
+            let guard = session::SessionGuard::capture();
+            let result = user::verify_pin(&name, &pin).await;
             if !guard.is_current()
-                || (pin_handle.value)().as_str() != attempt
+                || (pin_handle.value)().as_str() != pin
                 || !pending_user_matches(&name)
             {
-                verifying.set(false);
-                return;
+                return Ok::<(), CapturedError>(());
             }
             match result {
                 Ok(PinVerifyResult::Verified) => {
@@ -194,7 +199,24 @@ pub fn PinGate() -> Element {
                     );
                 }
             }
-            verifying.set(false);
+            Ok(())
+        }
+    });
+
+    use_effect(move || {
+        if !should_verify() || pin_attempt.pending() {
+            return;
+        }
+        let Some(pending) = SESSION.peek().pending_user().cloned() else {
+            return;
+        };
+        let name = pending.username().to_string();
+        let attempt = (pin_handle.value)();
+        pin_error.set(None);
+        pin_attempt.call(PinAttempt {
+            name,
+            pin: attempt,
+            pending,
         });
     });
 

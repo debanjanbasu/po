@@ -95,6 +95,46 @@ pub fn OrDividerLink(
     }
 }
 
+/// One shared async-action path for every button.
+///
+/// `disabled` is both the HTML `disabled` state and a call-time guard, so an
+/// event that is already queued cannot start work after the control becomes
+/// inert. Callers own the async work itself.
+fn shared_async_action(disabled: bool, onclick: &EventHandler<()>) {
+    if !disabled {
+        onclick.call(());
+    }
+}
+
+/// Render the single shared async-action button shape.
+fn render_async_button(
+    id: &'static str,
+    label: &'static str,
+    class: &str,
+    busy: bool,
+    disabled: bool,
+    onclick: EventHandler<()>,
+    icon_class: &'static str,
+) -> Element {
+    let inert = busy || disabled;
+
+    rsx! {
+        button {
+            id: "{id}",
+            class: "{class}",
+            r#type: "button",
+            disabled: inert,
+            onclick: move |_| shared_async_action(inert, &onclick),
+            if busy {
+                span { class: "loading loading-spinner loading-xs", "aria-hidden": "true" }
+            } else if !icon_class.is_empty() {
+                span { class: "{icon_class} size-4", "aria-hidden": "true" }
+            }
+            "{label}"
+        }
+    }
+}
+
 /// A button that renders a spinner and disables itself while `busy` is true.
 /// Centralizes the busy/disabled affordance so interaction state can never
 /// drift from the button's appearance. Callers own the async work and flip
@@ -111,25 +151,7 @@ pub fn AsyncButton(
     onclick: EventHandler<()>,
     #[props(default = "")] icon_class: &'static str,
 ) -> Element {
-    rsx! {
-        button {
-            id: "{id}",
-            class: "{class}",
-            r#type: "button",
-            disabled: busy || disabled,
-            onclick: move |_| {
-                if !(busy || disabled) {
-                    onclick.call(());
-                }
-            },
-            if busy {
-                span { class: "loading loading-spinner loading-xs", "aria-hidden": "true" }
-            } else if !icon_class.is_empty() {
-                span { class: "{icon_class} size-4", "aria-hidden": "true" }
-            }
-            "{label}"
-        }
-    }
+    render_async_button(id, label, class, busy, disabled, onclick, icon_class)
 }
 
 /// The standard ghost "Retry" button: one shape (daisyUI `btn-ghost`) and
@@ -137,6 +159,9 @@ pub fn AsyncButton(
 /// of them can submit a form. Use this instead of raw `button` markup so a
 /// retry never grows its own class list; callers keep their own spacing and
 /// busy state.
+///
+/// Thin alias for [`AsyncButton`]'s shared async-action button with retry
+/// defaults and no extra icon; the public `RetryButton` API is preserved.
 #[component]
 pub fn RetryButton(
     #[props(default = "Retry")] label: &'static str,
@@ -148,13 +173,13 @@ pub fn RetryButton(
     disabled: bool,
     onclick: EventHandler<()>,
 ) -> Element {
-    rsx! {
-        button {
-            class: "btn btn-ghost {class}",
-            r#type: "button",
-            disabled: disabled,
-            onclick: move |_| onclick.call(()),
-            "{label}"
-        }
-    }
+    render_async_button(
+        "",
+        label,
+        &format!("btn btn-ghost {class}"),
+        false,
+        disabled,
+        onclick,
+        "",
+    )
 }

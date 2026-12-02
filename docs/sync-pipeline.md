@@ -24,7 +24,7 @@ local save → enqueue (TableDB) → notify → drain loop → IdentityContext /
 | `src/sync/pending_ops/indexes.rs` | In-memory indexes (`pending`, `pending_by_id`, `dead_letter`, dedup maps) |
 | `src/sync/pending_ops/storage.rs` | TableDB persistence/load helpers + stale rewrite hooks |
 | `src/sync/queue/` | Background drain orchestration (network gate, wake scheduling, dispatch loop) |
-| `src/sync/queue_policy.rs` | Queue policy: `OpFamily` enum, `LaneKey`, ready window, active-user prioritization, retry/dead-letter decisions |
+| `src/sync/queue_policy.rs` | Queue policy: `LaneKey`, ready window, active-user prioritization, retry/dead-letter decisions (`OpFamily` is defined in `models/pending_operation.rs` and re-exported here) |
 | `src/user/identity_context.rs` | `IdentityContext` — bundles record key, keypair, secret, user for sync |
 | `src/user/identity_layout.rs` | Single source of truth for identity record subkey assignments |
 | `src/storage/store_trait/` | `CrdtModel` trait + dual-format storage (`load_local`, `save_local`, `persist_and_sync`, `pull_and_merge`) with auto-compaction |
@@ -82,7 +82,7 @@ Queue loads reject rows whose decoded operation ID does not match the TableDB ke
 5. **Per-lane ordering is preserved** (ops within a lane execute sequentially). **Cross-lane execution is concurrent** (e.g., profile sync and conversation sync run in parallel).
 6. Uses a `recheck` flag — if new work arrives during processing, another drain cycle runs immediately after.
 
-Lane assignment uses `OpFamily` (from `queue_policy.rs`): `Identity`, `Conversation`, `System`, etc. Each family + target key produces a unique `LaneKey`.
+Lane assignment uses `OpFamily` (`Identity`, `Conversation`, `System`; defined in `models/pending_operation.rs`, re-exported from `queue_policy.rs`). Each op's family comes from `OpType::family()` — part of the single `OpType::registration()` table — plus target key produces a unique `LaneKey`.
 
 A `ProcessingGuard` ensures the `IS_PROCESSING` flag resets even on panic.
 
@@ -105,7 +105,7 @@ Identity operations call methods on that context. Conversation sync functions ar
 
 ### 6. Operation Dispatch
 
-`dispatch()` in `sync/handler.rs` handles `CreateIdentity` and explicit composite/system/conversation operations. Other surface-backed ops go through the static `publish_registered_op()` match in `user/sync_ops.rs`; it is a manually maintained map, not runtime registration or macro-generated dispatch.
+`dispatch()` in `sync/handler.rs` handles `CreateIdentity` and explicit composite/system/conversation operations. Other surface-backed ops go through `publish_registered_op()` in `user/sync_ops.rs`, which reads the op's `RegisteredSurface` from `OpType::registered_surface()`; registered-surface membership lives in the single `OpType::registration()` table in `models/pending_operation.rs`, not runtime registration or macro-generated dispatch.
 
 | OpType | Handler | Notes |
 |--------|---------|-------|
@@ -318,16 +318,16 @@ Never hand-roll a delete of these keys: a partially wiped row (snapshot gone, do
 ### For child-record models (preferred — use `CrdtModel`):
 
 1. **Implement `CrdtModel`** for your type (see `storage/store_trait/` for the trait definition: `SyncSurface::ID`, `DISPLAY_NAME`, `TABLE_NAME`, `OP_TYPE`, `pack()`, and `unpack()`).
-2. **Add an `OpType` variant** for `YourType::OP_TYPE` in `pending_operation.rs`.
-3. **Register the operation** in `user/sync_ops.rs::publish_registered_op`, mapping it to `id.sync_child_crdt::<YourType>()`. This static surface map is not populated by the macro.
+2. **Add an `OpType` variant** for `YourType::OP_TYPE` in `pending_operation.rs`, and add its entry to `OpType::registration()` (family, display name, `requires_identity`, `RegisteredSurface`, `DedupKind`; append to `OpType::ALL`).
+3. **Register the operation** by marking its `RegisteredSurface` in `OpType::registration()`; `user/sync_ops.rs::publish_registered_op` dispatches surface-backed ops to `id.sync_child_crdt::<YourType>()`. This static surface map is not populated by the macro.
 4. **Use `mutate::<YourType, _>(&ctx, ...)`** from `sync/mutate.rs` for mutations. It handles lock → load → closure → save → enqueue.
 5. **Update docs**: Add your type to the dispatch table above and the child record table in `dht-architecture.md`.
 
 ### For non-model ops (identity subkeys, conversation ops, etc.):
 
-1. **Add the `OpType` variant** in `models/pending_operation.rs`.
+1. **Add the `OpType` variant** in `models/pending_operation.rs`, and add its `OpType::registration()` entry (family, display name, `requires_identity`, `RegisteredSurface`, `DedupKind`; append to `OpType::ALL`).
 2. **Implement and dispatch the operation** — add an explicit handler in `sync/handler.rs` for composite/non-surface flows; surface-backed ops use `publish_registered_op()` instead.
-3. **Assign queue policy** in `sync/queue_policy.rs` (lane family and retry schedule).
-4. **Squashing**: Every operation deduplicates by `(account_id, OpType, target)`. For `ConvFeedSync`, squashing unions the covered message-ID sets; for all other ops, the newest pending row replaces the prior owner while keeping its own fresh queue identity. An op addressed by two keys (peer + conversation) uses `ctx.enqueue_for_scoped_target(...)` and a `DedupTarget::Invite` — keep the two keys in their own fields, never joined into one string: a Veilid record key contains colons of its own.
+3. **Assign queue policy** in `models/pending_operation.rs::OpType::registration` (lane family) and `sync/queue_policy.rs::retry_params` (retry schedule).
+4. **Squashing**: Every operation deduplicates by `(account_id, OpType, target)`. For `ConvFeedSync`, squashing unions the covered message-ID sets; for all other ops, the newest pending row replaces the prior owner while keeping its own fresh queue identity. An op addressed by two keys (peer + conversation) uses `ctx.enqueue_for_scoped_target(...)` and a `DedupTarget::Invite` — keep the two keys in their own fields, never joined into one string: a Veilid record key contains colons of its own. Which shape an op uses is `OpType::dedup_kind()` (`DedupKind::Single` vs `DedupKind::Invite`; only `ConvInviteSignal` is two-key), and `PendingOperation::dedup_target()` builds the `DedupTarget`.
 5. **Enqueue from your mutation site**: Use `ctx.enqueue(YourOpType, payload)` (identity-gated via `OpType::requires_identity()`) or `ctx.enqueue_for_target(YourOpType, payload, target_key)` from `UserCtx`, or the `mutate::<T>()` API which handles enqueue automatically.
 6. **Update docs**: Add to the dispatch table above and `README.md` if it uses a new subkey.

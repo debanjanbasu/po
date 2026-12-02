@@ -84,14 +84,17 @@ pub async fn sync_app_state(ctx: &IdentityContext) -> Result<()> {
 /// Ops with no surface (composite or non-CRDT handlers like
 /// `ProfileAndSecurity`, `ReencryptSubkeys`, `Keypair`) return `None`.
 pub async fn publish_registered_op(op_type: OpType, ctx: &IdentityContext) -> Option<Result<()>> {
-    match op_type {
-        OpType::Profile => Some(ctx.sync_subkey(SyncProfile::apply_to).await),
-        OpType::Security => Some(ctx.sync_subkey(SyncSecurity::apply_to).await),
-        OpType::AppState => Some(sync_app_state(ctx).await),
-        OpType::Totp => Some(ctx.sync_child_crdt::<TotpTokenList>().await),
-        OpType::Chat => Some(ctx.sync_child_crdt::<ConversationIndex>().await),
-        OpType::ChatContacts => Some(ctx.sync_child_crdt::<ContactList>().await),
-        _ => None,
+    use crate::models::pending_operation::RegisteredSurface;
+    match op_type.registered_surface() {
+        RegisteredSurface::Profile => Some(ctx.sync_subkey(SyncProfile::apply_to).await),
+        RegisteredSurface::Security => Some(ctx.sync_subkey(SyncSecurity::apply_to).await),
+        RegisteredSurface::AppState => Some(sync_app_state(ctx).await),
+        RegisteredSurface::Totp => Some(ctx.sync_child_crdt::<TotpTokenList>().await),
+        RegisteredSurface::ConversationIndex => {
+            Some(ctx.sync_child_crdt::<ConversationIndex>().await)
+        }
+        RegisteredSurface::ContactList => Some(ctx.sync_child_crdt::<ContactList>().await),
+        RegisteredSurface::None => None,
     }
 }
 

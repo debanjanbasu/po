@@ -1261,6 +1261,7 @@ dependencies = [
  "dioxus-history",
  "dioxus-logger",
  "dioxus-router",
+ "dioxus-timers",
  "dioxus-web",
  "manganis",
  "subsecond",
@@ -1690,6 +1691,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "dioxus-timers"
+version = "0.8.0-alpha.4"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+dependencies = [
+ "dioxus-hooks",
+ "dioxus-signals",
+ "dioxus-vdom",
+ "futures",
+ "gloo-timers",
+ "tokio",
 ]
 
 [[package]]

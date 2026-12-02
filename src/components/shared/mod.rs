@@ -11,7 +11,6 @@ mod shared_widgets;
 mod size_format;
 mod theme_dropdown;
 mod time_format;
-mod window_chrome;
 
 pub use form::{
     AutoSubmitGate, FeedbackKind, FormFeedback, FormFieldHandle, TransientSetter, apply_form_input,
@@ -27,8 +26,7 @@ pub use shared_widgets::{
     AsyncButton, CenteredPage, OrDividerLink, RetryButton, Spinner, SpinnerSize,
 };
 pub use size_format::{format_binary_bytes, format_compact_count};
-pub use theme_dropdown::ThemeDropdown;
+pub use theme_dropdown::ThemeSelector;
 pub use time_format::{
     format_local_ymdhm_from_millis, format_relative_time, format_relative_time_at, format_uptime,
 };
-pub use window_chrome::WindowChrome;

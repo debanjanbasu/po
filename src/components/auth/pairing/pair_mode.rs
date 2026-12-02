@@ -3,11 +3,11 @@
 
 use std::borrow::Cow;
 
-use dioxus::{logger::tracing::warn, prelude::*};
+use dioxus::{CapturedError, logger::tracing::warn, prelude::*};
 
 use crate::{
     components::{
-        auth::{AdmissionUi, finalize_admission_ui, use_countdown, use_latest_attempt_controller},
+        auth::{AdmissionUi, finalize_admission_ui, use_seconds_countdown},
         shared::{
             AutoSubmitGate, QrAcquireButtons, RetryButton, Spinner, SpinnerSize, apply_form_input,
             use_form_field_manual,
@@ -62,71 +62,36 @@ pub(super) fn PairModeSection() -> Element {
     let mut scan_error = use_signal(|| None::<Cow<'static, str>>);
     let mut pair_error = use_signal(|| None::<Cow<'static, str>>);
     let pair_gate = AutoSubmitGate::<(String, String, String)>::use_gate();
-    let mut cooldown_remaining = use_countdown(0);
+    let mut cooldown_remaining = use_seconds_countdown(0);
     let cooldown_expired = use_memo(move || cooldown_remaining() == 0);
-    let pair_attempt = use_latest_attempt_controller();
-    let mut claimed_action = deep_link::use_claimed_action(deep_link::DeepLinkOwner::Pairing);
     // Harness retry budget for an unattended joiner (see the failure branch).
-    let mut e2e_retries = use_signal(|| 0_u32);
-
-    let pair_valid =
-        use_memo(move || (payload.is_valid)() && (pin.is_valid)() && (password.is_valid)());
-
-    // Harness seam (no-op in release builds): an unattended joiner takes its
-    // payload, PIN and password from the environment and then rides the
-    // ordinary auto-submit below — same validation, same admission path,
-    // values never logged. See docs/device-testing.md.
-    use_effect(move || {
-        if !(payload.value)().is_empty()
-            || !(pin.value)().is_empty()
-            || !(password.value)().is_empty()
-        {
-            return;
-        }
-        let Some((prefill_pin, prefill_password)) = e2e::pairing_credentials() else {
-            return;
-        };
-        if let Some(prefill_payload) = e2e::pairing_payload() {
-            let normalized = normalize_pairing_input(&prefill_payload);
-            payload.value.set(normalized);
-            payload.is_dirty.set(true);
-        }
-        pin.value.set(prefill_pin);
-        pin.is_dirty.set(true);
-        password.value.set(prefill_password);
-        password.is_dirty.set(true);
-    });
-
-    use_effect(move || {
-        if !pair_valid() || !cooldown_expired() || pair_attempt.is_busy() {
-            return;
-        }
-        let inputs = ((payload.value)(), (pin.value)(), (password.value)());
-        if !pair_gate.claim(inputs.clone()) {
-            return;
-        }
-        let attempt = PairAttempt {
-            payload: inputs.0,
-            pin: inputs.1,
-            password: inputs.2,
-            remember_me: *remember_me.peek(),
-        };
-        if pair_error.peek().is_some() {
-            pair_error.set(None);
-        }
-        clear_pending_admission_effects();
-        let attempt_id = pair_attempt.begin();
-        pair_attempt.replace_task(spawn(async move {
+    let e2e_retries = use_signal(|| 0_u32);
+    let mut pair_action = use_action(move |attempt: PairAttempt| {
+        let payload_value = payload.value;
+        let pin_value = pin.value;
+        let password_value = password.value;
+        let remember_me = remember_me;
+        let mut pair_error = pair_error;
+        let mut cooldown_remaining = cooldown_remaining;
+        let mut e2e_retries = e2e_retries;
+        let pair_gate = pair_gate;
+        async move {
+            // Pairing async attempt rides Dioxus `use_action`: calling again
+            // auto-cancels the superseded in-flight attempt, only the latest
+            // result is kept, and `pending()` replaces manual `busy`.
+            // Superseded attempts cannot mutate `SESSION`: `is_current`
+            // re-checks the captured tuple, and `finalize_admission_ui` +
+            // `SessionGuard` fence admission. `pair_gate` (`AutoSubmitGate`)
+            // still dedups re-firing the same tuple.
             let is_current = || {
-                pair_attempt.matches(attempt_id)
-                    && attempt.payload == payload.value.peek().as_str()
-                    && attempt.pin == pin.value.peek().as_str()
-                    && attempt.password == password.value.peek().as_str()
+                attempt.payload == payload_value.peek().as_str()
+                    && attempt.pin == pin_value.peek().as_str()
+                    && attempt.password == password_value.peek().as_str()
                     && attempt.remember_me == *remember_me.peek()
             };
             let result = pair_device(&attempt).await;
             if !is_current() {
-                return;
+                return Ok::<(), CapturedError>(());
             }
             match result {
                 Ok(PreparedPairing {
@@ -156,7 +121,7 @@ pub(super) fn PairModeSection() -> Element {
                         AdmissionUi::Admitted => {}
                         AdmissionUi::Superseded => {
                             pairing_sync_status::clear(run.status_run);
-                            return;
+                            return Ok(());
                         }
                         AdmissionUi::Failed => {
                             pairing_sync_status::clear(run.status_run);
@@ -203,8 +168,58 @@ pub(super) fn PairModeSection() -> Element {
                     }
                 }
             }
-            pair_attempt.finish(attempt_id);
-        }));
+            Ok(())
+        }
+    });
+    let mut claimed_action = deep_link::use_claimed_action(deep_link::DeepLinkOwner::Pairing);
+
+    let pair_valid =
+        use_memo(move || (payload.is_valid)() && (pin.is_valid)() && (password.is_valid)());
+
+    // Harness seam (no-op in release builds): an unattended joiner takes its
+    // payload, PIN and password from the environment and then rides the
+    // ordinary auto-submit below — same validation, same admission path,
+    // values never logged. See docs/device-testing.md.
+    use_effect(move || {
+        if !(payload.value)().is_empty()
+            || !(pin.value)().is_empty()
+            || !(password.value)().is_empty()
+        {
+            return;
+        }
+        let Some((prefill_pin, prefill_password)) = e2e::pairing_credentials() else {
+            return;
+        };
+        if let Some(prefill_payload) = e2e::pairing_payload() {
+            let normalized = normalize_pairing_input(&prefill_payload);
+            payload.value.set(normalized);
+            payload.is_dirty.set(true);
+        }
+        pin.value.set(prefill_pin);
+        pin.is_dirty.set(true);
+        password.value.set(prefill_password);
+        password.is_dirty.set(true);
+    });
+
+    use_effect(move || {
+        if !pair_valid() || !cooldown_expired() || pair_action.pending() {
+            return;
+        }
+        let inputs = ((payload.value)(), (pin.value)(), (password.value)());
+        if !pair_gate.claim(inputs.clone()) {
+            return;
+        }
+        let attempt = PairAttempt {
+            payload: inputs.0,
+            pin: inputs.1,
+            password: inputs.2,
+            remember_me: *remember_me.peek(),
+        };
+        if pair_error.peek().is_some() {
+            pair_error.set(None);
+        }
+        clear_pending_admission_effects();
+        pair_action.call(attempt);
     });
     let mut apply_payload = move |raw: &str| {
         cooldown_remaining.set(0);
@@ -215,7 +230,7 @@ pub(super) fn PairModeSection() -> Element {
         // abort a pairing that is already in flight.
         let unchanged = payload.value.peek().as_str() == normalized;
         if !unchanged {
-            reset_pair_state(scan_error, pair_error, pair_attempt);
+            reset_pair_state(scan_error, pair_error, pair_action);
         }
         if pair_gate.peek().is_some_and(|(p, _, _)| p != normalized) {
             pair_gate.clear();
@@ -224,14 +239,14 @@ pub(super) fn PairModeSection() -> Element {
         payload.is_dirty.set(true);
     };
     use_effect(move || {
-        let Some(deep_link::DeepLinkAction::Pair {
+        let Some(crate::ai::Intent::AcceptPairing {
             payload: linked_payload,
         }) = claimed_action()
         else {
             return;
         };
         claimed_action.set(None);
-        apply_payload(linked_payload.as_ref());
+        apply_payload(&linked_payload);
         warn!("Applied pairing deep link payload to pairing form");
     });
 
@@ -281,7 +296,7 @@ pub(super) fn PairModeSection() -> Element {
                 value: "{pin.value}",
                 oninput: move |ev| {
                     apply_form_input(pin, ev.value(), |next| {
-                        reset_pair_state(scan_error, pair_error, pair_attempt);
+                        reset_pair_state(scan_error, pair_error, pair_action);
                         if pair_gate.peek().is_some_and(|(_, cur_pin, _)| cur_pin != next) {
                             pair_gate.clear();
                         }
@@ -310,7 +325,7 @@ pub(super) fn PairModeSection() -> Element {
                 value: "{password.value}",
                 oninput: move |ev| {
                     apply_form_input(password, ev.value(), |next| {
-                        reset_pair_state(scan_error, pair_error, pair_attempt);
+                        reset_pair_state(scan_error, pair_error, pair_action);
                         if pair_gate.peek().is_some_and(|(_, _, cur_pw)| cur_pw != next) {
                             pair_gate.clear();
                         }
@@ -331,7 +346,7 @@ pub(super) fn PairModeSection() -> Element {
                 checked: remember_me,
                 "aria-label": "Remember on this device",
                 oninput: move |ev| {
-                    reset_pair_state(scan_error, pair_error, pair_attempt);
+                    reset_pair_state(scan_error, pair_error, pair_action);
                     pair_gate.clear();
                     remember_me.set(ev.checked());
                 },
@@ -346,7 +361,7 @@ pub(super) fn PairModeSection() -> Element {
                 "Please wait {cooldown_remaining} seconds before trying again."
             }
         }
-        if pair_attempt.is_busy() {
+        if pair_action.pending() {
             div {
                 class: "flex items-center justify-center gap-2 text-base-content/70 mt-2",
                 "aria-live": "polite",

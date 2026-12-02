@@ -120,34 +120,15 @@ fn backoff_delay(attempts: u32, backoff_base_ms: u64, max_backoff_ms: u64) -> u6
 pub type LaneKey = (Arc<str>, OpFamily, Option<Arc<str>>);
 
 /// Groups op types that share the same DHT record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum OpFamily {
-    Identity,
-    Conversation,
-    System,
-}
-
-const fn op_family(op_type: OpType) -> OpFamily {
-    match op_type {
-        OpType::Profile
-        | OpType::Security
-        | OpType::ProfileAndSecurity
-        | OpType::ReencryptSubkeys
-        | OpType::CreateIdentity
-        | OpType::Totp
-        | OpType::ChatContacts => OpFamily::Identity,
-        OpType::Chat
-        | OpType::ConvFeedSync
-        | OpType::ConvRecordCreate
-        | OpType::ConvInviteSignal => OpFamily::Conversation,
-        OpType::AppState | OpType::DictPublish => OpFamily::System,
-    }
-}
+///
+/// Re-exported for scheduling callers; defined alongside [`OpType`] as part of
+/// its single registration. See [`OpType::family`].
+pub use crate::models::pending_operation::OpFamily;
 
 pub fn lane_key(op: &PendingOperation) -> LaneKey {
     (
         op.identity_key.clone(),
-        op_family(op.op_type),
+        op.op_type.family(),
         op.target_key.clone(),
     )
 }

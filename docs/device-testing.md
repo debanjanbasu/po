@@ -669,10 +669,10 @@ iPhone 18 Pro / iPhone Air / iPads, and an Android AVD (`Medium_Phone`) on the
 Simulators and emulators are the default surface set for the harness — they need no
 hardware, they reset deterministically (`simctl erase`, AVD wipe), and every channel the
 harness uses (`simctl`, `adb`) is the same one the physical devices need. They are **not**
-a substitute for hardware where the platform itself is the point: the planned AI surface
-(`Ai`, `Calendar`, `Calls` routes are placeholders today) is hardware-bound — Apple's
-on-device Foundation Models model is not available in the simulator and needs Apple
-Intelligence-capable hardware, Gemini Nano runs on real devices through AICore — plus
+a substitute for hardware where the platform itself is the point: the planned on-device
+model behind the AI surface is hardware-bound — Apple's on-device Foundation Models model
+is not available in the simulator and needs Apple Intelligence-capable hardware, Gemini
+Nano runs on real devices through AICore — plus
 cameras (QR) do not exist in the simulator, biometrics are simulated, and the emulator is
 NAT'd. Hardware runs therefore stay the release gate for those flows.
 

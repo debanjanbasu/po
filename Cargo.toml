@@ -27,6 +27,7 @@ dioxus = { git = "https://github.com/debanjanbasu/dioxus.git", branch = "main", 
     "launch",
     "logger",
     "router",
+    "timers",
 ] }
 manganis = { git = "https://github.com/debanjanbasu/dioxus.git", branch = "main" }
 veilid-core = { git = "https://gitlab.com/debanjanbasu/veilid.git", branch = "main", default-features = false, features = ["app-lifecycle"] }

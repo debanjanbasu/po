@@ -48,7 +48,7 @@ pub enum Intent {
     // Chat
     SendMessage { to: String, text: String },
     OpenConversation { key: String },
-    AddContact { username: String },
+    AddContact { username: String, dht_key: String },
     AcceptInvite { key: String },
     RejectInvite { key: String },
     RetryContact { key: String },

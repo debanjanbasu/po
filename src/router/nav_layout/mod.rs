@@ -75,24 +75,21 @@ pub fn NavLayout() -> Element {
             return;
         };
         claimed_action.set(None);
-        if let deep_link::DeepLinkAction::SendMessage { contact, text } = action {
+        if matches!(action, crate::ai::Intent::SendMessage { .. }) {
             // Harness-only (`config::e2e::enabled()` gates the link itself):
             // the send path a surface with no typing channel drives. Routed
             // through the intent layer so deep-link sends share the dispatch
             // path with intent-driven sends.
-            crate::ai::dispatch(crate::ai::Intent::SendMessage {
-                to: contact.to_string(),
-                text: text.to_string(),
-            });
+            crate::ai::dispatch(action);
             return;
         }
-        let deep_link::DeepLinkAction::AddContact { username, dht_key } = action else {
+        let crate::ai::Intent::AddContact { username, dht_key } = action else {
             // Pairing links are owned by the pairing screen and are never
             // claimed here.
             return;
         };
         spawn(async move {
-            match add_contact(username.as_ref(), dht_key.as_ref()).await {
+            match add_contact(&username, &dht_key).await {
                 Err(ChatInputError::ContactExists) => {
                     nav.replace(Route::Chat);
                 }
@@ -109,11 +106,8 @@ pub fn NavLayout() -> Element {
                 }
                 Ok(()) => {
                     show_deep_link_toast(
-                        format!("{} added", username.as_ref()),
-                        Some(
-                            share_urls::compact_identity(username.as_ref(), dht_key.as_ref())
-                                .into(),
-                        ),
+                        format!("{username} added"),
+                        Some(share_urls::compact_identity(&username, &dht_key).into()),
                     );
                     nav.replace(Route::Chat);
                 }

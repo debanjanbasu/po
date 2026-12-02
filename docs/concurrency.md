@@ -262,6 +262,12 @@ genuinely goes sum → max), never CPU. Any pass that decodes N documents still 
 decodes on the UI thread; only the byte-level bounds in `config.rs` and the number of
 sites doing it determine what that costs.
 
+### `use_action` — UI async attempts (one cancellation mechanism)
+
+Auth login/signup/pairing/PIN/QR async attempts (`src/components/auth/*`) use Dioxus `use_action`, not manual `busy` + `spawn`. `Action::call(...)` **auto-cancels any superseded in-flight task** and keeps only the latest result; `pending()` replaces a manual busy flag; `cancel()`/`reset()` replace ad-hoc `Task` tracking. This is **one cancellation/dedup mechanism**; `AutoSubmitGate` is retained separately for re-firing the same input tuple. The former manual `LatestAttemptController` is removed.
+
+Cancellation is **not** a session-admission guarantee. Superseded attempts still cannot mutate `SESSION`: snapshot re-checks (`snapshot_is_current` / `is_current` re-verifying captured tuple + `SessionPhase` + pending user), `SessionGuard::capture()` before `.await` + `is_current()`/`commit(...)` before every write, `finalize_admission_ui` (`clear_pending_admission_effects` on supersede, `SessionGuard`-fenced `admit_user`), `complete_admission`'s epoch advance + `guard.is_current()`, and `SessionGuard` in pairing admission all stay. `SessionGuard` is unchanged.
+
 ### `spawn_session_scoped` — session-scoped tasks
 
 ```rust

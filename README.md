@@ -17,8 +17,9 @@ Local-first, decentralized, peer-to-peer, reactive AI platform built with Rust +
 - Local snapshots + retention + backup export/restore, including the native iOS document picker
 - Activity bar/modal for queue, DLQ, training, recompression, and background errors
 - Shared native QR scanning across pairing, contacts, and TOTP; Android uses Google Play Services Code Scanner (no app `CAMERA` permission), iOS uses VisionKit with an AVFoundation fallback
+- Local-first AI intent surface (deterministic, offline, no dispatch) plus local Calendar and Calls views
 
-Authenticated navigation defaults to Chat. Chat, TOTP, and Account are implemented; AI, Calendar, and Calls remain Coming soon placeholders.
+Authenticated navigation defaults to Chat. Chat, TOTP, and Account are implemented; AI, Calendar, and Calls are local-only surfaces (no network, no remote calls).
 
 ---
 
@@ -431,6 +432,7 @@ This is the single catalog of process state and ownership. `GlobalSignal`s must 
 | `SNAPSHOT_REVISION` | `src/storage/snapshots/mod.rs` | Invalidates snapshot-history resources |
 | `DEEP_LINK_TOAST` | `src/components/overlays/deep_link_toast.rs` | Deep-link toast state |
 | `SHOW_ACTIVITY_MODAL` | `src/components/overlays/mod.rs` | Overlay-local UI signal |
+| `WINDOW_FULLSCREEN` | `src/components/overlays/window_chrome.rs` | Window's full-screen state, mirrored for the page's chrome |
 | `SYNC_STATUS`, `PENDING_OPS_REVISION`, `TRAINING_STATUS`, `UPGRADE_STATUS`, `HYDRATION_STATUS`, `PAIRING_SYNC_STATUS`, `BACKGROUND_ERRORS` | `src/storage/mod.rs`, `src/storage/background_errors.rs` | Operational status signals plus the monotonic queue-content revision |
 | `NEXT_UPGRADE_STATUS_RUN` | `src/storage/mod.rs` | Allocates owner IDs for progress cleanup |
 | `CONV_MANAGER`, `WATCH_LOCKS` | `src/chat/manager.rs` | Process-local watch lifecycle manager and per-conversation watch locks; not `GlobalSignal`s |
@@ -465,7 +467,7 @@ src/
   ai/                  # typed intent vocabulary, confidence policy, action dispatcher
   app/                 # shell/startup/router orchestration
   router/              # route enums + nav layout + dock reorder
-  components/          # auth, Chat/TOTP, Coming soon AI/Calendar/Calls, settings, shared forms/overlays UI
+  components/          # auth, Chat/TOTP/AI/Calendar/Calls, settings, shared forms/overlays UI
   chat/                # models, record sync/hydration/archives, watcher, signaling, storage, invites
   user/                # auth, onboarding, pairing/biometric, identity record, sync, store, crypto
   session/             # session epoch + phase state machine

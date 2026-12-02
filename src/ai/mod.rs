@@ -3,7 +3,7 @@
 mod dispatch;
 mod intent;
 
-pub use dispatch::dispatch;
+pub use dispatch::{IntentOutcomeRendering, dispatch, handle_outcome, render_outcome};
 pub use intent::{
     CLARIFY_THRESHOLD, CONFIDENCE_THRESHOLD, Destination, ESCALATE_THRESHOLD, Intent,
     IntentOutcome, ResolvedIntent, Retention, Theme,

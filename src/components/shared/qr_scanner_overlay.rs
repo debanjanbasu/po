@@ -379,13 +379,13 @@ pub fn QrScannerOverlay(on_result: EventHandler<Option<String>>) -> Element {
 
         // Decode loop: poll frames and decode QR payload.
         let stream_for_decode = stream;
-        use_future(move || async move {
+        use_resource(move || async move {
             let notify = stream_ready.peek().clone();
             let notified = notify.notified();
-            if stream_for_decode.peek().is_none() && !done() {
+            if stream_for_decode.peek().is_none() && !*done.peek() {
                 notified.await;
             }
-            if done() || stream_for_decode.peek().is_none() {
+            if *done.peek() || stream_for_decode.peek().is_none() {
                 return;
             }
 
@@ -407,11 +407,11 @@ pub fn QrScannerOverlay(on_result: EventHandler<Option<String>>) -> Element {
             }
 
             loop {
-                if done() {
+                if *done.peek() {
                     break;
                 }
                 sleep_ms(DECODE_INTERVAL_MS).await;
-                if done() {
+                if *done.peek() {
                     break;
                 }
 
@@ -432,7 +432,7 @@ pub fn QrScannerOverlay(on_result: EventHandler<Option<String>>) -> Element {
                 };
 
                 if let Some(content) = content {
-                    if !done() {
+                    if !*done.peek() {
                         done.set(true);
                         stop_stream_tracks(stream_for_decode);
                         on_result.call(Some(content));

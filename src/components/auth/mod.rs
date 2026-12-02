@@ -1,21 +1,21 @@
 //! Authentication components: login, PIN gate, device pairing.
 
-mod attempt_controller;
 mod biometric_gate;
 mod login_signup;
 mod pairing;
 mod pin_gate;
 
+use std::time::Duration;
+
 use dioxus::prelude::*;
+use dioxus::timers::use_interval;
 
 use crate::{
     components::shared::{CenteredPage, Spinner, SpinnerSize},
-    helpers::async_utils::sleep_ms,
     storage::background_errors::report_nonfatal,
     user::{User, admit_user, clear_pending_admission_effects},
 };
 
-pub use attempt_controller::{LatestAttemptController, use_latest_attempt_controller};
 pub use biometric_gate::BiometricGate;
 pub use login_signup::LoginSignup;
 pub use pairing::Pairing;
@@ -27,31 +27,29 @@ pub use pin_gate::PinGate;
 /// When the countdown reaches zero, the signal stays at 0 and the timer pauses.
 /// Setting the signal to a non-zero value resumes the countdown.
 ///
-/// Uses 1-second polling rather than timer-based scheduling. This is intentional:
-/// the hook is client-side only, fires at most once per second, and the polling
-/// approach avoids platform-specific timer APIs while staying trivially
-/// cancellable via the Dioxus future lifecycle.
-pub fn use_countdown(initial_secs: u64) -> Signal<u64> {
+/// Backed by [`dioxus::timers::use_interval`]: a single 1-second interval
+/// replaces the hand-rolled `sleep_ms(1000)` polling loop. The interval fires
+/// at most once per second, is a no-op while the countdown is inactive
+/// (`remaining == 0`), never decrements below zero, and is cancelled when the
+/// hook's scope drops. On non-wasm targets `use_interval` emits one immediate
+/// tick on creation; that leading tick is skipped so the first decrement still
+/// lands one second in, exactly as before.
+pub fn use_seconds_countdown(initial_secs: u64) -> Signal<u64> {
     let mut remaining = use_signal(|| initial_secs);
-    let active = use_memo(move || remaining() > 0);
-    use_resource(move || {
-        let active = active();
-        async move {
-            if !active {
-                return;
-            }
-            loop {
-                sleep_ms(1000).await;
-                let current = *remaining.peek();
-                if current == 0 {
-                    break;
-                }
-                remaining.set(current.saturating_sub(1));
-                if current <= 1 {
-                    break;
-                }
-            }
+    // `use_interval` fires immediately once on non-wasm targets; skip that
+    // leading tick so the first decrement happens one second in. On wasm the
+    // first tick already waits a full period.
+    let mut skip_leading_tick = use_signal(|| !cfg!(target_arch = "wasm32"));
+    use_interval(Duration::from_secs(1), move |()| {
+        if *skip_leading_tick.peek() {
+            skip_leading_tick.set(false);
+            return;
         }
+        let current = *remaining.peek();
+        if current == 0 {
+            return;
+        }
+        remaining.set(current.saturating_sub(1));
     });
     remaining
 }

@@ -4,10 +4,7 @@
 use crate::{
     LOGO,
     components::{
-        auth::{
-            AdmissionUi, LatestAttemptController, finalize_admission_ui,
-            use_latest_attempt_controller,
-        },
+        auth::{AdmissionUi, finalize_admission_ui},
         shared::{
             AutoSubmitGate, CenteredPage, OrDividerLink, RetryButton, apply_form_input,
             use_form_field_manual,
@@ -22,7 +19,7 @@ use crate::{
         validation::{password_rule_hint, validate_password_msg, validate_username},
     },
 };
-use dioxus::prelude::*;
+use dioxus::{CapturedError, prelude::*};
 use std::borrow::Cow;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,13 +32,14 @@ enum AuthStatus {
 type AuthAttempt = (String, String, bool);
 
 fn reset_signup_state(
-    auth_attempt: LatestAttemptController,
-    signup_attempt: LatestAttemptController,
+    mut auth_attempt: Action<(AuthAttempt,), ()>,
+    mut signup_attempt: Action<(AuthAttempt,), ()>,
     mut signup_error: Signal<Option<String>>,
 ) {
     auth_attempt.cancel();
-    if signup_attempt.is_busy() {
-        signup_attempt.reset(clear_pending_admission_effects);
+    if signup_attempt.pending() {
+        signup_attempt.reset();
+        clear_pending_admission_effects();
     }
     if signup_error.peek().is_some() {
         signup_error.set(None);
@@ -49,144 +47,21 @@ fn reset_signup_state(
 }
 
 /// Shared staleness check for the login effect and the signup click: the
-/// attempt must still be the latest one and the captured form snapshot must
-/// be unchanged.
+/// captured form snapshot must be unchanged and the session must not have
+/// admitted anyone. Superseded *tasks* are dropped by `use_action`'s automatic
+/// cancellation, so no manual attempt-id matching is needed here; a superseded
+/// attempt never reaches the `SESSION` write. `SessionGuard` inside
+/// `finalize_admission_ui`/`admit_user` fences the durable commit itself.
 fn snapshot_is_current(
-    controller: LatestAttemptController,
-    attempt_id: u64,
     attempt: &AuthAttempt,
     username_value: &Signal<String>,
     password_value: &Signal<String>,
     remember_me: Signal<bool>,
 ) -> bool {
-    controller.matches(attempt_id)
-        && attempt.0 == username_value.read().as_str()
+    attempt.0 == username_value.read().as_str()
         && attempt.1 == password_value.read().as_str()
         && attempt.2 == *remember_me.peek()
         && !matches!(*SESSION.peek(), SessionPhase::Authenticated(_))
-}
-
-/// Spawns the credential check for the latest login attempt, replacing any
-/// superseded task on the attempt controller.
-fn spawn_login_task(
-    auth_attempt: LatestAttemptController,
-    attempt_id: u64,
-    attempt: AuthAttempt,
-    username: Signal<String>,
-    password: Signal<String>,
-    remember_me: Signal<bool>,
-    mut status: Signal<Option<AuthStatus>>,
-) {
-    auth_attempt.replace_task(spawn(async move {
-        let is_current = || {
-            snapshot_is_current(
-                auth_attempt,
-                attempt_id,
-                &attempt,
-                &username,
-                &password,
-                remember_me,
-            )
-        };
-        let result = user::check_credentials(&attempt.0, &attempt.1).await;
-        if !is_current() {
-            return;
-        }
-        match result {
-            Ok(AuthOutcome::Authenticated(user)) => {
-                let mut user = *user;
-                stage_local_auth(&mut user, attempt.2);
-                match finalize_admission_ui(
-                    user,
-                    is_current(),
-                    "auth.login_signup",
-                    "Failed to finalize login",
-                )
-                .await
-                {
-                    AdmissionUi::Admitted => {}
-                    AdmissionUi::Superseded => return,
-                    AdmissionUi::Failed => status.set(Some(AuthStatus::Error(
-                        "Unable to save this login. Please try again.".into(),
-                    ))),
-                }
-            }
-            Ok(AuthOutcome::NotFound) => {
-                status.set(Some(AuthStatus::NotFound));
-            }
-            Ok(AuthOutcome::Incorrect) => {
-                status.set(Some(AuthStatus::Incorrect));
-            }
-            Err(err) => {
-                report_nonfatal("auth.login_signup", "Credential check failed", &err);
-                status.set(Some(AuthStatus::Error(
-                    "Unable to check credentials right now. Please try again.".into(),
-                )));
-            }
-        }
-        auth_attempt.finish(attempt_id);
-    }));
-}
-
-/// Spawns the signup task for the latest signup attempt, replacing any
-/// superseded task on the attempt controller.
-fn spawn_signup_task(
-    signup_attempt: LatestAttemptController,
-    attempt_id: u64,
-    attempt: AuthAttempt,
-    mut signup_error: Signal<Option<String>>,
-    username: Signal<String>,
-    password: Signal<String>,
-    remember_me: Signal<bool>,
-) {
-    signup_attempt.replace_task(spawn(async move {
-        let is_current = || {
-            snapshot_is_current(
-                signup_attempt,
-                attempt_id,
-                &attempt,
-                &username,
-                &password,
-                remember_me,
-            )
-        };
-        match user::signup(&attempt.0, &attempt.1).await {
-            Ok(user) => {
-                if !is_current() {
-                    return;
-                }
-                let mut user = user;
-                stage_local_auth(&mut user, attempt.2);
-                match finalize_admission_ui(
-                    user,
-                    is_current(),
-                    "auth.login_signup",
-                    "Failed to finalize signup",
-                )
-                .await
-                {
-                    AdmissionUi::Admitted => {}
-                    AdmissionUi::Superseded => return,
-                    AdmissionUi::Failed => signup_error.set(Some(
-                        "Unable to save this account. Please try again.".to_string(),
-                    )),
-                }
-            }
-            Err(err) => {
-                report_nonfatal(
-                    "auth.login_signup",
-                    "Signup failed",
-                    format!("{}: {err}", attempt.0),
-                );
-                if is_current() {
-                    signup_error.set(Some(
-                        "Unable to create account right now. Please try again.".to_string(),
-                    ));
-                }
-            }
-        }
-        signup_attempt.finish(attempt_id);
-    }));
 }
 
 /// Status message display for the login/signup flow.
@@ -230,8 +105,106 @@ pub fn LoginSignup() -> Element {
     let mut signup_error = use_signal(|| None::<String>);
     let auth_gate = AutoSubmitGate::<AuthAttempt>::use_gate();
 
-    let auth_attempt = use_latest_attempt_controller();
-    let signup_attempt = use_latest_attempt_controller();
+    // Login and signup async attempts ride Dioxus `use_action`: calling again
+    // auto-cancels the superseded in-flight task and only the latest result is
+    // kept; `pending()` replaces manual `busy`. Superseded attempts cannot
+    // mutate `SESSION`: `snapshot_is_current` re-checks the captured tuple +
+    // session phase before admission, and `finalize_admission_ui` +
+    // `SessionGuard` fence the durable commit. `AutoSubmitGate` above still
+    // dedups re-firing the same tuple.
+    let mut auth_attempt = use_action(move |attempt: AuthAttempt| {
+        let username_value = username.value;
+        let password_value = password.value;
+        let remember_me = remember_me;
+        let mut status = status;
+        async move {
+            let is_current =
+                || snapshot_is_current(&attempt, &username_value, &password_value, remember_me);
+            let result = user::check_credentials(&attempt.0, &attempt.1).await;
+            if !is_current() {
+                return Ok(());
+            }
+            match result {
+                Ok(AuthOutcome::Authenticated(user)) => {
+                    let mut user = *user;
+                    stage_local_auth(&mut user, attempt.2);
+                    match finalize_admission_ui(
+                        user,
+                        is_current(),
+                        "auth.login_signup",
+                        "Failed to finalize login",
+                    )
+                    .await
+                    {
+                        AdmissionUi::Admitted => {}
+                        AdmissionUi::Superseded => return Ok(()),
+                        AdmissionUi::Failed => status.set(Some(AuthStatus::Error(
+                            "Unable to save this login. Please try again.".into(),
+                        ))),
+                    }
+                }
+                Ok(AuthOutcome::NotFound) => {
+                    status.set(Some(AuthStatus::NotFound));
+                }
+                Ok(AuthOutcome::Incorrect) => {
+                    status.set(Some(AuthStatus::Incorrect));
+                }
+                Err(err) => {
+                    report_nonfatal("auth.login_signup", "Credential check failed", &err);
+                    status.set(Some(AuthStatus::Error(
+                        "Unable to check credentials right now. Please try again.".into(),
+                    )));
+                }
+            }
+            Ok::<(), CapturedError>(())
+        }
+    });
+    let mut signup_attempt = use_action(move |attempt: AuthAttempt| {
+        let username_value = username.value;
+        let password_value = password.value;
+        let remember_me = remember_me;
+        let mut signup_error = signup_error;
+        async move {
+            let is_current =
+                || snapshot_is_current(&attempt, &username_value, &password_value, remember_me);
+            match user::signup(&attempt.0, &attempt.1).await {
+                Ok(user) => {
+                    if !is_current() {
+                        return Ok(());
+                    }
+                    let mut user = user;
+                    stage_local_auth(&mut user, attempt.2);
+                    match finalize_admission_ui(
+                        user,
+                        is_current(),
+                        "auth.login_signup",
+                        "Failed to finalize signup",
+                    )
+                    .await
+                    {
+                        AdmissionUi::Admitted => {}
+                        AdmissionUi::Superseded => return Ok(()),
+                        AdmissionUi::Failed => signup_error.set(Some(
+                            "Unable to save this account. Please try again.".to_string(),
+                        )),
+                    }
+                }
+                Err(err) => {
+                    report_nonfatal(
+                        "auth.login_signup",
+                        "Signup failed",
+                        format!("{}: {err}", attempt.0),
+                    );
+                    if is_current() {
+                        signup_error.set(Some(
+                            "Unable to create account right now. Please try again.".to_string(),
+                        ));
+                    }
+                }
+            }
+            Ok::<(), CapturedError>(())
+        }
+    });
 
     let show_create = use_memo(move || matches!(*status.read(), Some(AuthStatus::NotFound)));
 
@@ -252,20 +225,17 @@ pub fn LoginSignup() -> Element {
     // before mutating auth state.
     use_effect(move || {
         if matches!(*SESSION.read(), SessionPhase::Authenticated(_)) {
-            if auth_attempt.is_busy() {
-                auth_attempt.cancel();
-            }
-            if signup_attempt.is_busy() {
-                signup_attempt.cancel();
-            }
+            auth_attempt.cancel();
+            signup_attempt.cancel();
             if auth_gate.peek().is_some() {
                 auth_gate.clear();
             }
             return;
         }
-        if !(username.is_valid)() || !(password.is_valid)() || signup_attempt.is_busy() {
-            if auth_attempt.is_busy() {
-                auth_attempt.reset(clear_pending_admission_effects);
+        if !(username.is_valid)() || !(password.is_valid)() || signup_attempt.pending() {
+            if auth_attempt.pending() {
+                auth_attempt.reset();
+                clear_pending_admission_effects();
             }
             if status.peek().is_some() {
                 status.set(None);
@@ -279,19 +249,10 @@ pub fn LoginSignup() -> Element {
         if !auth_gate.claim(attempt.clone()) {
             return;
         }
-        let attempt_id = auth_attempt.begin();
         if status.peek().is_some() {
             status.set(None);
         }
-        spawn_login_task(
-            auth_attempt,
-            attempt_id,
-            attempt,
-            username.value,
-            password.value,
-            remember_me,
-            status,
-        );
+        auth_attempt.call(attempt);
     });
 
     rsx! {
@@ -352,26 +313,15 @@ pub fn LoginSignup() -> Element {
                             class: "btn btn-secondary btn-square btn-sm join-item",
                             id: "create-account-button",
                             "aria-label": "Create local user",
-                            disabled: signup_attempt.is_busy(),
+                            disabled: signup_attempt.pending(),
                             onclick: move |_| {
                                 let attempt = ((username.value)(), (password.value)(), remember_me());
-                                if auth_attempt.is_busy() {
-                                    auth_attempt.cancel();
-                                }
+                                auth_attempt.cancel();
                                 clear_pending_admission_effects();
                                 if signup_error.peek().is_some() {
                                     signup_error.set(None);
                                 }
-                                let attempt_id = signup_attempt.begin();
-                                spawn_signup_task(
-                                    signup_attempt,
-                                    attempt_id,
-                                    attempt,
-                                    signup_error,
-                                    username.value,
-                                    password.value,
-                                    remember_me,
-                                );
+                                signup_attempt.call(attempt);
                             },
                             span {
                                 class: "icon-[line-md--person-add-twotone]",

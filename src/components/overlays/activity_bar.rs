@@ -4,7 +4,7 @@
 //! Click to open the activity modal for detailed information.
 
 use crate::{
-    components::shared::{Spinner, SpinnerSize, ThemeDropdown},
+    components::shared::{Spinner, SpinnerSize, ThemeSelector},
     global_state::network_status,
     helpers::capnp::capnp_u32,
     storage::{
@@ -20,6 +20,7 @@ use crate::{
 };
 use dioxus::prelude::*;
 
+use super::window_chrome::{DESKTOP_BAND, WINDOW_FULLSCREEN};
 use super::{Overlay, open_overlay};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -236,14 +237,18 @@ fn network_icon(icon: NetworkIcon) -> Element {
 /// repeat it in each one.
 pub const TOP_STRIP_PADDING: &str = "top-strip-padding";
 
+/// The app's status controls: the theme cycle and the activity button with
+/// its network icon and badge.
+///
+/// The desktop band carries them at its right end, so the top-right corner
+/// belongs to the window's furniture rather than to a strip floating over the
+/// page; everywhere else they float in the top strip as before. One
+/// component, two homes — the band and the strip can never disagree about
+/// what the status says.
 #[component]
-pub fn ActivityBar() -> Element {
+pub(super) fn StatusControls() -> Element {
     let summary = use_memo(read_activity_summary);
-    let share_banner = use_memo(share_sync_banner);
     let summary = summary();
-    // Built here rather than inline in the attribute: an `if`/`else` whose branch
-    // string carries a `{}` placeholder reads to clippy as a stray format
-    // argument (`suspicious_else_formatting`) once the macro expands.
     let needs_attention = summary.badge_count > 0;
     let activity_label = if needs_attention {
         format!(
@@ -286,6 +291,44 @@ pub fn ActivityBar() -> Element {
     } else {
         "badge badge-xs badge-secondary"
     };
+
+    rsx! {
+        div { class: "flex shrink-0 items-center gap-1",
+            ThemeSelector { compact: true }
+            // The button's `aria-label` replaces its contents, so the badge
+            // count is invisible to assistive tech; background failures have
+            // no other channel (they are only in the activity modal), so the
+            // count is announced here as it changes.
+            span { class: "sr-only", role: "status",
+                if needs_attention {
+                    "{attention_text}"
+                }
+            }
+            button {
+                class: "flex items-center gap-2 bg-base-200/80 backdrop-blur-sm rounded-full px-3 py-1 shadow-sm cursor-pointer border border-base-300",
+                title: summary.tooltip,
+                "aria-label": "{activity_label}",
+                onclick: move |_| open_overlay(Overlay::Activity),
+
+                {network_icon}
+
+                if let Some(icon) = activity_icon {
+                    {icon}
+                }
+
+                if summary.badge_count > 0 {
+                    span { class: badge_class, "{summary.badge_count}" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn ActivityBar() -> Element {
+    let summary = use_memo(read_activity_summary);
+    let share_banner = use_memo(share_sync_banner);
+    let summary = summary();
     // Pairing banner wins over the plain hydration banner: during a pairing
     // sync the conversation hydration is part of the pairing flow, and two
     // stacked banners would say the same thing twice. A failed run keeps the
@@ -328,6 +371,16 @@ pub fn ActivityBar() -> Element {
     // would truncate to "Sy…" on a phone). Both cases, and the safe-area and
     // rail insets, live in `overrides.css` (`.activity-bar`,
     // `.activity-bar-banner`) — project geometry, not reusable utilities.
+    //
+    // On desktop the controls live in the window band instead (see
+    // `window_chrome`), so the strip keeps only the banner there — unless the
+    // window is in full screen, where the band is folded away and the
+    // controls come back here, so the status is never unreachable.
+    //
+    // Read through a memo so the strip re-renders when the window's
+    // full-screen state changes.
+    let fullscreen = use_memo(move || *WINDOW_FULLSCREEN.read());
+    let in_band = DESKTOP_BAND && !fullscreen();
     rsx! {
         div {
             class: "activity-bar fixed z-50 flex items-center justify-end gap-2 pointer-events-none",
@@ -339,32 +392,9 @@ pub fn ActivityBar() -> Element {
                     }
                 }
             }
-            div { class: "flex shrink-0 items-center gap-1 pointer-events-auto",
-                ThemeDropdown { compact: true }
-                // The button's `aria-label` replaces its contents, so the badge
-                // count is invisible to assistive tech; background failures have
-                // no other channel (they are only in the activity modal), so the
-                // count is announced here as it changes.
-                span { class: "sr-only", role: "status",
-                    if needs_attention {
-                        "{attention_text}"
-                    }
-                }
-                button {
-                    class: "flex items-center gap-2 bg-base-200/80 backdrop-blur-sm rounded-full px-3 py-1 shadow-sm cursor-pointer border border-base-300",
-                    title: summary.tooltip,
-                    "aria-label": "{activity_label}",
-                    onclick: move |_| open_overlay(Overlay::Activity),
-
-                    {network_icon}
-
-                    if let Some(icon) = activity_icon {
-                        {icon}
-                    }
-
-                    if summary.badge_count > 0 {
-                        span { class: badge_class, "{summary.badge_count}" }
-                    }
+            if !in_band {
+                div { class: "flex shrink-0 items-center gap-1 pointer-events-auto",
+                    StatusControls {}
                 }
             }
         }

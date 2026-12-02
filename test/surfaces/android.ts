@@ -384,8 +384,7 @@ export class AndroidSurface {
    * them from the launch intent, so a relaunch needs them again.
    */
   async restart(peer: string, env: Dict): Promise<void> {
-    await this.stop(peer);
-    await this.launch(peer, env);
+    await this.relaunch(peer, env);
   }
 
   /**

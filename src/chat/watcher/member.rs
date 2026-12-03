@@ -229,11 +229,6 @@ pub(super) async fn apply_member_updates_batch(
         return false;
     }
 
-    let OwnerUpdates {
-        manifest,
-        roster: owner_roster,
-        key_ring,
-    } = owner_updates;
     let mut outcomes: Vec<(usize, MemberUpdateOutcome)> = Vec::with_capacity(work.len());
     let mutate_result = storage::mutate_for_account(account_id, manifest_key_str, |conv| {
         // Re-check under the row lock so a torn-down session's stale
@@ -241,31 +236,14 @@ pub(super) async fn apply_member_updates_batch(
         if !guard.is_current() {
             return false;
         }
-        let mut changed = set_if_different(&mut conv.manifest, manifest);
-        changed |= set_if_different(&mut conv.roster, owner_roster);
-        changed |= set_if_different(&mut conv.key_ring, key_ring);
-        let mut seen = if work
-            .iter()
-            .any(|(_, _, remote_page, _)| remote_page.is_some())
-        {
-            conv.messages.iter().map(message_dedup_key).collect()
-        } else {
-            HashSet::new()
-        };
-        for (member_index, member, remote_page, feed_meta) in work {
-            let outcome = apply_member_update_in_place(
-                conv,
-                manifest_key_str,
-                member,
-                remote_page.as_ref(),
-                feed_meta.as_ref(),
-                my_identity_key,
-                &mut seen,
-            );
-            changed |= outcome.changed;
-            outcomes.push((member_index, outcome));
-        }
-        changed
+        apply_batch_to_conversation(
+            conv,
+            manifest_key_str,
+            work,
+            owner_updates,
+            my_identity_key,
+            &mut outcomes,
+        )
     })
     .await;
 
@@ -293,6 +271,51 @@ pub(super) async fn apply_member_updates_batch(
         outcomes,
     )
     .await;
+    changed
+}
+
+fn apply_batch_to_conversation(
+    conv: &mut storage::LocalConversation,
+    manifest_key_str: &str,
+    work: Vec<(
+        usize,
+        MemberRuntimeContext<'_>,
+        Option<MessagePage>,
+        Option<ParticipantFeedMeta>,
+    )>,
+    owner_updates: OwnerUpdates,
+    my_identity_key: Option<&str>,
+    outcomes: &mut Vec<(usize, MemberUpdateOutcome)>,
+) -> bool {
+    let OwnerUpdates {
+        manifest,
+        roster: owner_roster,
+        key_ring,
+    } = owner_updates;
+    let mut changed = set_if_different(&mut conv.manifest, manifest);
+    changed |= set_if_different(&mut conv.roster, owner_roster);
+    changed |= set_if_different(&mut conv.key_ring, key_ring);
+    let mut seen = if work
+        .iter()
+        .any(|(_, _, remote_page, _)| remote_page.is_some())
+    {
+        conv.messages.iter().map(message_dedup_key).collect()
+    } else {
+        HashSet::new()
+    };
+    for (member_index, member, remote_page, feed_meta) in work {
+        let outcome = apply_member_update_in_place(
+            conv,
+            manifest_key_str,
+            member,
+            remote_page.as_ref(),
+            feed_meta.as_ref(),
+            my_identity_key,
+            &mut seen,
+        );
+        changed |= outcome.changed;
+        outcomes.push((member_index, outcome));
+    }
     changed
 }
 

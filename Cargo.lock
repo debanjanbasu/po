@@ -801,7 +801,7 @@ dependencies = [
 [[package]]
 name = "const-array-vec"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 
 [[package]]
 name = "const-oid"
@@ -812,7 +812,7 @@ checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 [[package]]
 name = "const-serialize"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "const-array-vec",
  "const-serialize-macro",
@@ -822,7 +822,7 @@ dependencies = [
 [[package]]
 name = "const-serialize-macro"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1249,7 +1249,7 @@ dependencies = [
 [[package]]
 name = "dioxus"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "dioxus-asset-resolver",
  "dioxus-cli-config",
@@ -1271,7 +1271,7 @@ dependencies = [
 [[package]]
 name = "dioxus-asset-resolver"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "dx-env",
  "http",
@@ -1291,7 +1291,7 @@ dependencies = [
 [[package]]
 name = "dioxus-cli-config"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "dx-env",
 ]
@@ -1299,17 +1299,17 @@ dependencies = [
 [[package]]
 name = "dioxus-config-macro"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 
 [[package]]
 name = "dioxus-config-macros"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 
 [[package]]
 name = "dioxus-core"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "dioxus-config-macros",
  "dioxus-document",
@@ -1324,7 +1324,7 @@ dependencies = [
 [[package]]
 name = "dioxus-desktop"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1381,7 +1381,7 @@ dependencies = [
 [[package]]
 name = "dioxus-devtools"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "dioxus-devtools-types",
  "dioxus-signals",
@@ -1398,7 +1398,7 @@ dependencies = [
 [[package]]
 name = "dioxus-devtools-types"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "dioxus-vdom",
  "serde",
@@ -1408,7 +1408,7 @@ dependencies = [
 [[package]]
 name = "dioxus-document"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "dioxus-html",
  "dioxus-vdom",
@@ -1425,7 +1425,7 @@ dependencies = [
 [[package]]
 name = "dioxus-fullstack"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -1483,7 +1483,7 @@ dependencies = [
 [[package]]
 name = "dioxus-fullstack-core"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "anyhow",
  "axum-core",
@@ -1510,7 +1510,7 @@ dependencies = [
 [[package]]
 name = "dioxus-fullstack-macro"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "const_format",
  "convert_case 0.12.0",
@@ -1523,7 +1523,7 @@ dependencies = [
 [[package]]
 name = "dioxus-history"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "dioxus-vdom",
  "tracing",
@@ -1532,7 +1532,7 @@ dependencies = [
 [[package]]
 name = "dioxus-hooks"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "dioxus-signals",
  "dioxus-vdom",
@@ -1547,7 +1547,7 @@ dependencies = [
 [[package]]
 name = "dioxus-html"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1572,7 +1572,7 @@ dependencies = [
 [[package]]
 name = "dioxus-html-internal-macro"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "convert_case 0.12.0",
  "proc-macro2",
@@ -1583,7 +1583,7 @@ dependencies = [
 [[package]]
 name = "dioxus-interpreter-js"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "dioxus-html",
  "dioxus-vdom",
@@ -1601,7 +1601,7 @@ dependencies = [
 [[package]]
 name = "dioxus-logger"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "dx-env",
  "tracing",
@@ -1612,7 +1612,7 @@ dependencies = [
 [[package]]
 name = "dioxus-router"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "dioxus-history",
  "dioxus-hooks",
@@ -1631,7 +1631,7 @@ dependencies = [
 [[package]]
 name = "dioxus-router-macro"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "base16",
  "digest 0.10.7",
@@ -1646,7 +1646,7 @@ dependencies = [
 [[package]]
 name = "dioxus-rsx"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "dioxus-vdom-template",
  "proc-macro2",
@@ -1659,7 +1659,7 @@ dependencies = [
 [[package]]
 name = "dioxus-signals"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "dioxus-vdom",
  "futures-channel",
@@ -1674,7 +1674,7 @@ dependencies = [
 [[package]]
 name = "dioxus-stores"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "dioxus-signals",
  "dioxus-stores-macro",
@@ -1685,7 +1685,7 @@ dependencies = [
 [[package]]
 name = "dioxus-stores-macro"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "convert_case 0.12.0",
  "proc-macro2",
@@ -1696,7 +1696,7 @@ dependencies = [
 [[package]]
 name = "dioxus-timers"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "dioxus-hooks",
  "dioxus-signals",
@@ -1709,7 +1709,7 @@ dependencies = [
 [[package]]
 name = "dioxus-vdom"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "anyhow",
  "const_format",
@@ -1733,7 +1733,7 @@ dependencies = [
 [[package]]
 name = "dioxus-vdom-macro"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "convert_case 0.12.0",
  "dioxus-rsx",
@@ -1746,7 +1746,7 @@ dependencies = [
 [[package]]
 name = "dioxus-vdom-template"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "const-array-vec",
  "serde",
@@ -1756,7 +1756,7 @@ dependencies = [
 [[package]]
 name = "dioxus-web"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "dioxus-devtools",
  "dioxus-document",
@@ -1914,7 +1914,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 [[package]]
 name = "dx-env"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "wasm-bindgen",
 ]
@@ -2435,7 +2435,7 @@ checksum = "304de19db7028420975a296ab0fcbbc8e69438c4ed254a1e41e2a7f37d5f0e0a"
 [[package]]
 name = "generational-box"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "parking_lot",
  "tracing",
@@ -3463,7 +3463,7 @@ checksum = "a4933f3f57a8e9d9da04db23fb153356ecaf00cbd14aee46279c33dc80925c37"
 [[package]]
 name = "lazy-js-bundle"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 
 [[package]]
 name = "lazy_static"
@@ -3659,7 +3659,7 @@ checksum = "fc04a4c58212d57930a24bf47d3fa87485264a3a054e9c10e042eb373573ad3c"
 [[package]]
 name = "manganis"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "const-serialize",
  "jni 0.21.1",
@@ -3673,7 +3673,7 @@ dependencies = [
 [[package]]
 name = "manganis-core"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "const-serialize",
  "dx-env",
@@ -3684,7 +3684,7 @@ dependencies = [
 [[package]]
 name = "manganis-macro"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "dunce",
  "macro-string",
@@ -5728,7 +5728,7 @@ dependencies = [
 [[package]]
 name = "subsecond"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "js-sys",
  "libc",
@@ -5746,7 +5746,7 @@ dependencies = [
 [[package]]
 name = "subsecond-types"
 version = "0.8.0-alpha.4"
-source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#da39973d25ea90a84cb939105b7719d125fd50e7"
+source = "git+https://github.com/debanjanbasu/dioxus.git?branch=main#cae57b7c31d93a16f90a965613b5be731ea51562"
 dependencies = [
  "serde",
 ]

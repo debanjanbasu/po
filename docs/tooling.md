@@ -103,10 +103,10 @@ All internal imports use canonical paths defined by `pub use` statements in each
   minimum the native TypeScript scripts need — that file is the only place the
   floor is written.
 - Keep directly executed `.ts` files within Node's erasable TypeScript syntax; avoid enums, namespaces, parameter properties, decorators, or TypeScript features that require runtime transforms.
-- Always invoke the Dioxus CLI by its absolute path
-  `~/.cargo/bin/dx` (or with `~/.cargo/bin` first on `PATH`): a Homebrew `deno`
-  keg installs `/opt/homebrew/bin/dx`, which shadows the CLI and fails with
-  "Unable to choose binary for build".
+- Always invoke the Dioxus CLI by its absolute path `~/.cargo/bin/dx`; keep
+  `~/.cargo/bin` first on `PATH` — see
+  [README.md § Quick Start](../README.md#quick-start) for the Homebrew `dx`
+  shadow fix.
 
 ### Linting (all JS/TS)
 

@@ -94,8 +94,8 @@ requires, and `adb` on `PATH`. `dx` has no default SDK path, so *"Android not in
 means those exports are missing from the shell. `dx` drives install/launch/logcat
 itself — `dx serve|run --platform android` is the supported deploy path. Manual
 fallback if a script needs the artifact path:
-`target/dx/po/debug/android/app/build/outputs/apk/debug/app-debug.apk` (locked `dx`
-revision `4b63317`).
+`target/dx/po/debug/android/app/build/outputs/apk/debug/app-debug.apk` (the
+revision `Cargo.lock` pins).
 
 **The android triple follows the device, not the host.** `dx` pins `abiFilters` to the
 build triple, so an APK only installs on a device of the same ABI: this machine's AVD is
@@ -861,9 +861,8 @@ away from xtool's cert). Do not start here.
   start — *"Unsupported class file major version"*). Repair: `node scripts/dx-setup.ts
   --yes`, then confirm a fresh shell reports an in-window JDK.
 * **`dx` shadowing.** `command -v dx` must resolve to `~/.cargo/bin/dx` (the revision
-  `Cargo.lock` pins); `/opt/homebrew/bin/dx` is Homebrew **Deno's** binary, not the
-  Dioxus CLI, and fails with "Unable to choose binary for build". `dx-setup.ts`
-  now prepends `~/.cargo/bin` to `PATH` so the correct CLI always wins.
+  `Cargo.lock` pins). Keep `~/.cargo/bin` first on `PATH` — the fix lives in
+  [README.md § Quick Start](../README.md#quick-start).
 * **Bundle-id namespacing** on iOS (`XTL-<team>.com.debanjanbasu.po`) — always resolve
   the installed id via `devicectl device info apps` before launching; never hardcode.
 * **macOS window restoration.** An uncleanly killed macOS instance left macOS holding a

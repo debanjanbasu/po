@@ -42,9 +42,15 @@ Configure tools in the invoking shell (or CI) directly: for example,
 `NO_DOWNLOADS=1` tells `dx` not to fetch helper tools such as esbuild, and the
 Android chain uses `ANDROID_HOME`/`JAVA_HOME` from the shell.
 Always call the Dioxus CLI as `~/.cargo/bin/dx` (or put `~/.cargo/bin` first on
-`PATH`) — a Homebrew `deno` install shadows `dx` with `/opt/homebrew/bin/dx`,
-which is Deno, not Dioxus.
+`PATH`) — a Homebrew `deno` install ships its own `/opt/homebrew/bin/dx` (Deno's
+optional `deno x` alias), which shadows the Dioxus CLI and fails with
+"Unable to choose binary for build". Keep Deno installed: Homebrew's `mpv` and
+`yt-dlp` both depend on it. The fix is PATH precedence, not removal — add this
+line to `~/.zprofile` (after any Homebrew setup), then rehash or open a new shell:
 
+```zsh
+export PATH="$HOME/.cargo/bin:$PATH"
+```
 
 Dioxus and Manganis use the maintained `main` branch of
 `https://github.com/debanjanbasu/dioxus`.

@@ -211,9 +211,16 @@ pub fn LoginSignup() -> Element {
         }
     });
 
-    // The create-account button appears once a submit tells us no local user
-    // exists for these credentials.
-    let show_create = use_memo(move || matches!(*status.read(), Some(AuthStatus::NotFound)));
+    // Signup is always reachable from the login form: a fresh user must not
+    // have to fail a login first to discover account creation. After a
+    // NotFound submit it stays visible; after Incorrect/Error it hides so the
+    // retry targets the existing account.
+    let show_create = use_memo(move || match *status.read() {
+        None | Some(AuthStatus::NotFound) => {
+            (username.is_valid)() && (password.is_valid)()
+        }
+        _ => false,
+    });
 
     // Explicit submit is the only path that runs credential verification.
     // Typing only updates validation state; nothing here hashes on keystroke.

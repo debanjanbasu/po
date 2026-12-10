@@ -116,9 +116,9 @@ The fork renamed the VirtualDOM crate `dioxus-core` to `dioxus-vdom`; the
 
 Rust runs on the rolling channel in `rust-toolchain.toml`; run `rustup update`
 locally to refresh it. Always invoke the Dioxus CLI by its absolute path
-`~/.cargo/bin/dx` (or with `~/.cargo/bin` first on `PATH`): a Homebrew `deno`
-keg installs `/opt/homebrew/bin/dx`, which shadows the CLI and fails with
-"Unable to choose binary for build". Verify `dx` against the Dioxus/Manganis Git revision in
+`~/.cargo/bin/dx`; keep `~/.cargo/bin` first on `PATH` — see
+[README.md § Quick Start](../README.md#quick-start) for the Homebrew `dx`
+shadow fix. Verify `dx` against the Dioxus/Manganis Git revision in
 `Cargo.lock`, not its version string. CI uses `cargo fmt --all -- --check`; the
 locked `dx fmt --check` is mutating and is not
 an assurance check. Release verification artifacts are verification-only, not

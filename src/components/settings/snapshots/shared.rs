@@ -11,6 +11,7 @@ use crate::{
     },
     user::ctx::UserCtx,
 };
+use veilid_core::KeyPair;
 use anyhow::{Result, anyhow, ensure};
 use dioxus::prelude::{ReadableExt, Signal};
 
@@ -118,6 +119,15 @@ async fn create_model_snapshot<T: CrdtModel>(key: &[u8]) -> Result<(), String> {
 /// Decrypted backup sections awaiting merge/replace decision.
 pub(super) type BackupSections = Vec<(String, Vec<u8>)>;
 
+/// The backup identity whose keypair was verified during decrypt, plus the
+/// keypair itself — carried through the merge/replace modal so the apply step
+/// can adopt the backup's account when it differs from the active session.
+pub(super) struct RestoredIdentity {
+    pub(super) username: String,
+    pub(super) dht_key: String,
+    pub(super) account_id: String,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct ImportState {
     pub(super) file_bytes: Signal<Option<Vec<u8>>>,
@@ -126,6 +136,8 @@ pub(super) struct ImportState {
     pub(super) importing: Signal<bool>,
     pub(super) sections: Signal<Option<BackupSections>>,
     pub(super) success: Signal<bool>,
+    pub(super) identity: Signal<Option<RestoredIdentity>>,
+    pub(super) keypair: Signal<Option<KeyPair>>,
 }
 
 /// Load a surface's model from local storage, reporting the failure detail

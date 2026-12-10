@@ -13,6 +13,7 @@ mod shared;
 use anyhow::{Result as AnyResult, anyhow, bail};
 use dioxus::prelude::{ReadableExt, *};
 use std::sync::Arc;
+use veilid_core::KeyPair;
 
 use crate::{
     components::{
@@ -40,8 +41,8 @@ use export::ExportSection;
 use import::{ImportMergeModal, ImportPasswordModal, ImportSection};
 use restore_modal::RestoreConfirmModal;
 use shared::{
-    BackupSections, ImportState, SyncSurface, create_surface_snapshot, list_surface_snapshots,
-    restore_surface_snapshot,
+    BackupSections, ImportState, RestoredIdentity, SyncSurface, create_surface_snapshot,
+    list_surface_snapshots, restore_surface_snapshot,
 };
 
 /// Returns a numeric rank for retention strictness (lower = stricter).
@@ -121,6 +122,8 @@ pub fn Snapshots() -> Element {
         importing: use_signal(|| false),
         sections: use_signal(|| None::<BackupSections>),
         success: use_signal(|| false),
+        identity: use_signal(|| None::<RestoredIdentity>),
+        keypair: use_signal(|| None::<KeyPair>),
     };
 
     let retention = use_resource(move || {

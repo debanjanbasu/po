@@ -118,21 +118,60 @@ pub(in crate::user) async fn login_with_password(
     }
 }
 
-/// Checks whether the given credentials match a stored user.
-pub async fn check_credentials(username: &str, password: &str) -> Result<AuthOutcome> {
-    let result = async {
-        let user = load_user(username).await?.ok_or(LoginResult::NotFound)?;
-        let (mut user, password_hash) = login_with_password(user, password).await?;
-        user.runtime.password_hash = Some(password_hash);
-        Ok(user)
-    }
-    .await;
+/// [`AuthOutcome`] for a credential check that was refused by the brute-force
+/// gate, with the cooldown deadline (`until`, seconds since the epoch) the
+/// caller should surface to the user.
+#[derive(Debug)]
+pub enum GatedOutcome {
+    /// The attempt was allowed (and counted on failure).
+    Ran(AuthOutcome),
+    /// Refused while a lockout is in force; no password material was touched.
+    Locked { until: u64 },
+}
 
-    match result {
-        Ok(user) => Ok(AuthOutcome::Authenticated(Box::new(user))),
-        Err(LoginResult::NotFound) => Ok(AuthOutcome::NotFound),
-        Err(LoginResult::Incorrect) => Ok(AuthOutcome::Incorrect),
-        Err(LoginResult::Other(err)) => Err(err),
+/// Checks whether the given credentials match a stored user, under the
+/// durable brute-force gate. Callers should surface `Locked` cooldowns to the
+/// user instead of treating them as a wrong password.
+///
+/// The password attempt counter is tracked per account under its own key
+/// (`password_attempts:<username>`), separate from the PIN gate, so the two
+/// budgets do not burn each other. Success clears the counter; failure records
+/// one row and can trip the exponential cooldown used elsewhere in the app.
+pub async fn check_credentials_gated(username: &str, password: &str) -> Result<GatedOutcome> {
+    let key = store::password_attempt_key(username);
+    let outcome = store::gated_attempt(&key, async || {
+        let result = async {
+            let user = load_user(username).await?.ok_or(LoginResult::NotFound)?;
+            login_with_password(user, password).await.map(|_| ())
+        }
+        .await;
+        Ok::<bool, AnyhowError>(matches!(result, Ok(())))
+    })
+    .await?;
+
+    match outcome {
+        store::AttemptOutcome::Rejected { .. } => Ok(GatedOutcome::Ran(AuthOutcome::Incorrect)),
+        store::AttemptOutcome::Locked { until, .. } => Ok(GatedOutcome::Locked { until }),
+        store::AttemptOutcome::Verified => {
+            // The gate answers yes/no without returning the user, so the
+            // verified path re-runs the login once to build the session. This
+            // doubles one Argon2 on success — acceptable, success is the rare
+            // path and correctness wins.
+            let result = async {
+                let user = load_user(username).await?.ok_or(LoginResult::NotFound)?;
+                let (mut user, password_hash) = login_with_password(user, password).await?;
+                user.runtime.password_hash = Some(password_hash);
+                Ok(user)
+            }
+            .await;
+
+            match result {
+                Ok(user) => Ok(GatedOutcome::Ran(AuthOutcome::Authenticated(Box::new(user)))),
+                Err(LoginResult::NotFound) => Ok(GatedOutcome::Ran(AuthOutcome::NotFound)),
+                Err(LoginResult::Incorrect) => Ok(GatedOutcome::Ran(AuthOutcome::Incorrect)),
+                Err(LoginResult::Other(err)) => Err(err),
+            }
+        }
     }
 }
 

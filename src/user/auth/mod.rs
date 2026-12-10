@@ -10,12 +10,14 @@ mod login_signup;
 mod onboarding;
 mod remember;
 
-pub use keypair_crypto::verify_backup_keypair;
-pub(super) use keypair_crypto::{decrypt_keypair, decrypt_keypair_with_secret, encrypt_keypair};
+pub use keypair_crypto::restore_backup_keypair;
+pub(super) use keypair_crypto::{decrypt_keypair, decrypt_keypair_with_secret};
+pub use keypair_crypto::encrypt_keypair;
 pub use lifecycle::{admit_user, delete_current_account, log_out};
 pub(super) use login_signup::login_with_password;
 pub use login_signup::{
-    AuthOutcome, check_credentials, hydrate_remembered_user, signup, verify_password,
+    AuthOutcome, check_credentials_gated, hydrate_remembered_user, signup, verify_password,
+    GatedOutcome,
 };
 pub use onboarding::{SecurityUpdateError, update_dob, update_onboarding, update_security};
 pub use remember::stage_local_auth;

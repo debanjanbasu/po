@@ -81,13 +81,16 @@ use store::store_user;
 
 // Re-export public API
 pub use auth::{
-    AuthOutcome, SecurityUpdateError, admit_user, check_credentials, delete_current_account,
-    hydrate_remembered_user, log_out, signup, stage_local_auth, update_dob, update_onboarding,
-    update_security, verify_backup_keypair, verify_password,
+    AuthOutcome, GatedOutcome, SecurityUpdateError, admit_user, check_credentials_gated,
+    delete_current_account, hydrate_remembered_user, log_out, signup, stage_local_auth, update_dob,
+    update_onboarding, update_security, restore_backup_keypair, verify_password,
 };
 // Cross-module: the peer-route paths (`chat::signal::routes`) report a
 // push-path failure to the inspect poll, which is otherwise private here.
 pub use inspect_poll::suspect_push_path;
+// Cross-module: backup restore re-encrypts the recovered keypair under the
+// fresh session secret (components/settings/snapshots).
+pub use auth::encrypt_keypair;
 pub use pairing::{
     IdentitySeedDocs, NewDeviceLoginError, PairingRun, new_device_login, stage_device_login,
 };

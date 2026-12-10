@@ -1,9 +1,11 @@
-//! Dispatches intents onto the app's action layer.
+//! Dispatches intents onto the app's action layer and surfaces the resolved
+//! outcome to the user.
 
 use std::sync::Arc;
 
 use crate::{
     chat::{contact::ContactList, hooks::send_from_deep_link, session_flow::retry_pending_contact},
+    components::overlays::deep_link_toast::show_deep_link_notice,
     session::epoch::{SessionGuard, spawn_session_scoped},
     storage::{
         background_errors::report_nonfatal,
@@ -15,6 +17,22 @@ use crate::{
 use anyhow::{Context, Result};
 
 use super::intent::{CONFIDENCE_THRESHOLD, Intent, IntentOutcome, ResolvedIntent};
+
+/// Human-readable verb phrase for a destructive intent awaiting confirmation.
+///
+/// Used only to phrase the confirmation notice shown to the user; the intent
+/// itself is carried alongside in [`IntentOutcomeRendering::intent`].
+#[must_use]
+fn describe_intent(intent: &Intent) -> String {
+    match intent {
+        Intent::LogOut => "log out".to_string(),
+        Intent::DeleteAccount => "delete this account and all of its data".to_string(),
+        Intent::DeleteTotp { name } => format!("delete the authenticator entry '{name}'"),
+        Intent::DismissAllDeadLetters => "dismiss all dead-lettered operations".to_string(),
+        Intent::RejectInvite { key } => format!("reject the invitation from {key}"),
+        other => format!("{other:?}"),
+    }
+}
 
 /// Renderable presentation of an [`IntentOutcome`].
 ///
@@ -38,8 +56,10 @@ pub struct IntentOutcomeRendering {
 /// dispatch, mid-confidence ones ask a clarifying question, and low-confidence
 /// ones refuse. Destructive intents therefore surface as
 /// [`IntentOutcome::NeedsConfirmation`] instead of dispatching. The resolved
-/// [`IntentOutcome`] is passed to [`handle_outcome`], which renders it; nothing
-/// is `warn!`-only or silently dropped.
+/// [`IntentOutcome`] is passed to [`handle_outcome`], and the resulting
+/// rendering is surfaced through [`surface_outcome`]: `Done` stays silent so
+/// plain deep-link sends see no new toast, while every other variant shows a
+/// notice instead of being dropped.
 pub fn dispatch(intent: Intent) {
     let guard = SessionGuard::capture();
     let resolved = ResolvedIntent {
@@ -49,8 +69,7 @@ pub fn dispatch(intent: Intent) {
     let outcome = resolved.clone().outcome();
     if !matches!(outcome, IntentOutcome::Done) {
         guard.commit(|| {
-            let rendering = handle_outcome(&outcome);
-            drop(rendering);
+            surface_outcome(&outcome, &handle_outcome(&outcome));
         });
         return;
     }
@@ -59,15 +78,14 @@ pub fn dispatch(intent: Intent) {
         match execute(intent).await {
             Ok(outcome) => {
                 guard.commit(|| {
-                    let rendering = handle_outcome(&outcome);
-                    drop(rendering);
+                    surface_outcome(&outcome, &handle_outcome(&outcome));
                 });
             }
             Err(error) => {
                 report_nonfatal("ai.intent", "Intent action failed", error);
                 guard.commit(|| {
-                    let rendering = handle_outcome(&IntentOutcome::NotSupported);
-                    drop(rendering);
+                    let not_supported = IntentOutcome::NotSupported;
+                    surface_outcome(&not_supported, &handle_outcome(&not_supported));
                 });
             }
         }
@@ -150,7 +168,10 @@ pub fn render_outcome(outcome: &IntentOutcome) -> IntentOutcomeRendering {
             intent: None,
         },
         IntentOutcome::NeedsConfirmation(intent) => IntentOutcomeRendering {
-            message: format!("Confirmation required before {intent:?}."),
+            message: format!(
+                "Confirmation required: this would {}. Nothing happens until you confirm.",
+                describe_intent(intent)
+            ),
             requires_confirmation: true,
             intent: Some(intent.clone()),
         },
@@ -173,4 +194,17 @@ pub fn render_outcome(outcome: &IntentOutcome) -> IntentOutcomeRendering {
 #[must_use]
 pub fn handle_outcome(outcome: &IntentOutcome) -> IntentOutcomeRendering {
     render_outcome(outcome)
+}
+
+/// Surfaces a rendering through the shared notice toast.
+///
+/// `Done` is the only silent case: it means a deep-link send or an equivalent
+/// background action already happened, and a toast on every send would be
+/// noise. Every other variant is user-actionable or a refusal and is shown
+/// verbatim so the user knows what happened.
+fn surface_outcome(outcome: &IntentOutcome, rendering: &IntentOutcomeRendering) {
+    if matches!(outcome, IntentOutcome::Done) {
+        return;
+    }
+    show_deep_link_notice(rendering.message.clone());
 }

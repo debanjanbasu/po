@@ -60,7 +60,8 @@ pub fn wait_until_deadline_decision(
     max_backoff_ms: u64,
     deadline_ms: u64,
 ) -> RetryDecision {
-    if now.saturating_sub(u64::try_from(created_at_ms).unwrap_or(0)) >= deadline_ms {
+    // Pre-1970 `created_at` (corrupt row) reads as far-future, not as due at the epoch.
+    if now.saturating_sub(u64::try_from(created_at_ms).unwrap_or(u64::MAX)) >= deadline_ms {
         return RetryDecision::MoveToDeadLetter;
     }
     RetryDecision::RetryAt(now.saturating_add(backoff_delay(

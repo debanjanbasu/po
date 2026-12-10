@@ -6,9 +6,9 @@ use crate::{
         crypto_system, crypto_system_sync, derive_dht_secret_from_hash,
         derive_dht_secret_from_password,
     },
-    user::{EncryptedKeypair, NONCE_LEN, session_crypto::get_session_crypto},
+    user::{EncryptedKeypair, NONCE_LEN},
 };
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow};
 use std::str::{self, FromStr};
 use veilid_core::{KeyPair, Nonce, SharedSecret};
 use zeroize::Zeroizing;
@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 ///
 /// Shared helper used by signup, pairing, and password change flows.
 /// Returns the encrypted keypair blob ready for storage.
-pub(in crate::user) async fn encrypt_keypair(
+pub async fn encrypt_keypair(
     keypair: &KeyPair,
     secret: &SharedSecret,
 ) -> Result<EncryptedKeypair> {
@@ -67,30 +67,18 @@ pub(in crate::user) fn decrypt_keypair_with_secret(
 }
 
 /// Verifies that a backup identity's encrypted keypair decrypts under the
-/// backup password (or active session secret when unchanged) and matches the
-/// active session's keypair for `username`.
-pub async fn verify_backup_keypair(
-    username: &str,
+/// backup password and returns the recovered keypair.
+///
+/// The backup password is hashed with the backup's account ID (the only salt
+/// form); the keypair decrypt is the oracle. Returns the keypair so the
+/// restore flow can adopt the backup identity.
+pub async fn restore_backup_keypair(
     backup_password: &str,
     backup_account_id: &str,
     backup_nonce: &[u8],
     backup_ciphertext: &[u8],
-) -> Result<()> {
-    let session =
-        get_session_crypto(username).ok_or_else(|| anyhow!("No active session crypto"))?;
-    let keypair = if let Ok(kp) =
-        decrypt_keypair_with_secret(backup_ciphertext, backup_nonce, &session.dht_secret)
-    {
-        kp
-    } else {
-        // The backup password is hashed with the backup account's ID (the only
-        // salt form); the keypair decrypt is the oracle.
-        let secret = derive_dht_secret_from_password(backup_password, backup_account_id).await?;
-        decrypt_keypair_with_secret(backup_ciphertext, backup_nonce, &secret)
-            .map_err(|_| anyhow!("Backup keypair could not be decrypted"))?
-    };
-    if session.keypair != keypair {
-        bail!("Backup keypair does not match this account");
-    }
-    Ok(())
+) -> Result<KeyPair> {
+    let secret = derive_dht_secret_from_password(backup_password, backup_account_id).await?;
+    decrypt_keypair_with_secret(backup_ciphertext, backup_nonce, &secret)
+        .map_err(|_| anyhow!("Backup keypair could not be decrypted"))
 }

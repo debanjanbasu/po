@@ -121,6 +121,61 @@ jobs:
       - name: Ensure checks did not rewrite tracked inputs
         run: git diff --exit-code
 
+  build:
+    name: Rust build check (${{ matrix.arch }})
+    needs: stylesheet
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-26.04
+            arch: x86_64
+          - runner: ubuntu-26.04-arm
+            arch: ARM64
+    env:
+      CC: clang
+      AR: llvm-ar
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: clang
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download compiled stylesheet
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: compiled-tailwind-css
+          path: assets
+
+      - name: Install the repository Rust toolchain
+        run: bash scripts/ci-setup-rust.sh
+
+      - name: Cache Cargo build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.arch }}-build
+          cache-all-crates: true
+
+      - name: Install desktop C build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm libclang-dev pkg-config capnproto libdbus-1-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev \
+            libayatana-appindicator3-dev librsvg2-dev libssl-dev
+          capnp --version
+
+      - name: Build (desktop, locked)
+        # No unit tests in this repo by policy — e2e coverage lives in test/.
+        # This job proves the locked desktop build compiles clean end to end.
+        run: cargo build --locked --config 'target."cfg(target_os = "linux")".rustflags=["-Clink-arg=-fuse-ld=lld"]' --config 'host.rustflags=["-Clink-arg=-fuse-ld=lld"]' --features desktop
+
+      - name: Ensure checks did not rewrite tracked inputs
+        run: git diff --exit-code
+
   web:
     name: Web lint (ARM64 host)
     needs: stylesheet
@@ -239,7 +294,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 'latest'
+          node-version: '26'
           cache: npm
           cache-dependency-path: package-lock.json
 
@@ -273,7 +328,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 'latest'
+          node-version: '26'
           cache: npm
           cache-dependency-path: package-lock.json
 

@@ -28,7 +28,7 @@ use crate::{
     nonfatal,
     session::epoch::{current_epoch, spawn_session_scoped},
     storage::{
-        background_errors::report_nonfatal,
+        background_errors::{ErrorSeverity, report_nonfatal, report_nonfatal_with_severity},
         store_trait::{DUAL_FORMAT_TABLE_COLS, IDENTITY_DOC_TABLE, SyncSurface},
         upgrade_status::{UpgradeStatusToken, increment_upgrade_progress, set_upgrade_status},
     },
@@ -265,8 +265,9 @@ async fn run_recompression_cycle() -> Result<CycleOutcome> {
         }
     }
 
-    // Only a scan that left nothing behind records the marker: a row whose old
-    // dictionary is unrecoverable must keep the fallback retrying it.
+    // Only a scan that left nothing behind records the marker and prunes the
+    // dead dictionary blobs: a row whose old dictionary is unrecoverable must
+    // keep the fallback retrying it, and its blob may still be needed.
     if complete {
         table_store::store_dict(SCANNED_DICTIONARY_KEY, current_version.to_string()).await?;
         SCANNED_GENERATION.store(generation, Ordering::SeqCst);
@@ -285,6 +286,17 @@ async fn run_recompression_cycle() -> Result<CycleOutcome> {
                 Err::<(), Error>(error)
             );
         }
+    } else {
+        // The per-row failures above already went to the user-visible error
+        // surface; add one cycle-level notice so the incomplete migration is
+        // not silently swallowed by the idle cadence. The marker is left
+        // untouched, so the next hourly cycle retries.
+        report_nonfatal_with_severity(
+            "compression.recompression",
+            ErrorSeverity::Visible,
+            "Dictionary migration incomplete; some rows could not be recompressed and will be retried",
+            "recompression incomplete",
+        );
     }
     // `complete == false` (a row whose old dictionary is unrecoverable) keeps the
     // idle cadence, not the resume timer: retrying it a minute later is one more
@@ -407,7 +419,10 @@ async fn migrate_table(
             // Reloaded here rather than carried from the scan: the row may
             // have changed (or gone) between the two passes, and this read
             // is what `compare_and_swap_raw` re-checks under the row lock.
-            let Some(raw) = handle.load_opt(col, &key).await? else {
+            // Raw framed bytes, like the scan: `load_opt` would decompress,
+            // which both breaks `frame_version` on the way in and makes the
+            // CAS compare decompressed bytes against stored framed bytes.
+            let Some(raw) = handle.raw().load(col, key.clone()).await? else {
                 return Ok::<(), Error>(());
             };
 
@@ -443,11 +458,14 @@ async fn migrate_table(
     !failed
 }
 
-/// Recompress a single raw data blob if it uses an old dictionary.
+/// Recompress a single row's raw framed bytes if it uses an old dictionary.
 ///
-/// Takes `data` by value so the row bytes move straight into the blocking
-/// closure — no defensive copy. A single `spawn_blocking` call decompresses
-/// with the old dict and recompresses with the current one.
+/// `data` is the raw framed row exactly as stored (what the scan and the
+/// migrate reload read), never the decompressed payload. Takes it by value
+/// so the row bytes move straight into the blocking closure — no defensive
+/// copy. A single `spawn_blocking` call decompresses with the old dict and
+/// recompresses with the current one. Returns the recompressed *framed*
+/// bytes, suitable for `compare_and_swap_raw`.
 async fn maybe_recompress_raw(data: Bytes) -> Result<Option<Vec<u8>>> {
     let version = frame_version(&data)?;
     let current = codec::current_version();

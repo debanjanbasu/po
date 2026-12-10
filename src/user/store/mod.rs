@@ -39,6 +39,7 @@ pub(super) const LAST_ACTIVE_KEY: &[u8] = b"last_active";
 const GUEST_THEME_KEY: &[u8] = b"guest_theme";
 pub(super) const PIN_ATTEMPTS_PREFIX: &[u8] = b"pin_attempts:";
 pub(super) const PAIRING_ATTEMPTS_PREFIX: &[u8] = b"pairing_attempts:";
+pub(super) const PASSWORD_ATTEMPTS_PREFIX: &[u8] = b"password_attempts:";
 
 /// Fixed width of the suffix an append-only attempt row adds to its identity
 /// key: an 8-byte big-endian attempt timestamp, so byte order is age order, and
@@ -260,6 +261,10 @@ pub async fn gated_attempt(
 
 pub(super) fn pin_key(username: &str) -> Vec<u8> {
     [PIN_ATTEMPTS_PREFIX, username.as_bytes()].concat()
+}
+
+pub(super) fn password_attempt_key(username: &str) -> Vec<u8> {
+    [PASSWORD_ATTEMPTS_PREFIX, username.as_bytes()].concat()
 }
 
 pub(super) fn pairing_attempt_key(nonce_bytes: &[u8]) -> Vec<u8> {

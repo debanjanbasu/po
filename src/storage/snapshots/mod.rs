@@ -14,8 +14,9 @@
 //! forward again (restoring captures the pre-restore state as a new entry, so
 //! "undo" is just restoring to a later entry).
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use autosurgeon::{Hydrate, Reconcile};
+use dioxus::logger::tracing::warn;
 use dioxus::prelude::*;
 
 use crate::{
@@ -207,12 +208,195 @@ fn parse_index_rows(count: u32, data: &[u8]) -> Result<Vec<SnapshotEntry>> {
     Ok(entries)
 }
 
-async fn load_index(ik: &[u8]) -> Result<Vec<SnapshotEntry>> {
-    Table::open(SNAPSHOTS_TABLE, SNAPSHOTS_COLS)
-        .await?
-        .load_opt(COL_INDEX, ik)
-        .await?
-        .map_or_else(|| Ok(Vec::new()), |bytes| deserialize_index(&bytes))
+/// Prefix marking a quarantined copy of a corrupt index, stored in `COL_INDEX`
+/// under `<index key><prefix><nonce>`. Each rebuild uses a fresh nonce so
+/// repeated incidents never overwrite an earlier quarantined copy.
+const INDEX_QUARANTINE_PREFIX: &[u8] = b"\0corrupt";
+
+/// Nanos since the epoch, or 1 on clock failure; 0 is reserved.
+fn quarantine_nonce() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
+        .max(1)
+}
+
+fn quarantine_key(index_key: &[u8], nonce: u64) -> Vec<u8> {
+    let mut key =
+        Vec::with_capacity(index_key.len() + INDEX_QUARANTINE_PREFIX.len() + 8);
+    key.extend_from_slice(index_key);
+    key.extend_from_slice(INDEX_QUARANTINE_PREFIX);
+    key.extend_from_slice(&nonce.to_be_bytes());
+    key
+}
+
+/// Account matcher for quarantined copies written by [`rebuild_index`]:
+/// `model_id\0account_key\0corrupt<8-byte nonce>`.
+fn quarantine_key_matches_account(key: &[u8], account_key: &[u8]) -> bool {
+    let Some(sep) = key.iter().position(|byte| *byte == 0) else {
+        return false;
+    };
+    let Some(rest) = key.get(sep + 1..) else {
+        return false;
+    };
+    rest.len() == account_key.len() + INDEX_QUARANTINE_PREFIX.len() + 8
+        && rest.starts_with(account_key)
+        && rest[account_key.len()..].starts_with(INDEX_QUARANTINE_PREFIX)
+}
+
+/// Account matcher covering the index key and any quarantined copies, for
+/// account teardown.
+fn index_key_matches_account(key: &[u8], account_key: &[u8]) -> bool {
+    snapshot_index_key_matches_account(key, account_key)
+        || quarantine_key_matches_account(key, account_key)
+}
+
+/// Parses a `COL_PAYLOAD` key belonging to `model_id`/`account_key`,
+/// returning the big-endian timestamp suffix. Keys for other models, other
+/// accounts, or with a malformed shape return `None`.
+fn parse_payload_key(key: &[u8], model_id: &str, account_key: &[u8]) -> Option<u64> {
+    let model_id = model_id.as_bytes();
+    let account_start = model_id.len() + 1;
+    let ts_start = account_start + account_key.len() + 1;
+    if key.len() != ts_start + 8
+        || !key.starts_with(model_id)
+        || key[model_id.len()] != 0
+        || &key[account_start..account_start + account_key.len()] != account_key
+        || key[account_start + account_key.len()] != 0
+    {
+        return None;
+    }
+    Some(u64::from_be_bytes(key[ts_start..].try_into().ok()?))
+}
+
+/// Builds a sorted, timestamp-deduplicated entry list from `(timestamp, size)`
+/// rows. Deduplication is defensive only; payload keys are unique by shape.
+fn rebuild_entries(rows: impl IntoIterator<Item = (u64, u32)>) -> Vec<SnapshotEntry> {
+    let mut entries: Vec<SnapshotEntry> = rows
+        .into_iter()
+        .map(|(timestamp, size)| SnapshotEntry { timestamp, size })
+        .collect();
+    entries.sort_unstable_by_key(|entry| entry.timestamp);
+    entries.dedup_by_key(|entry| entry.timestamp);
+    entries
+}
+
+/// Loads the index, rebuilding and quarantining transparently when the stored
+/// index is unreadable.
+///
+/// Rebuild source of truth is the `COL_PAYLOAD` column: every entry was
+/// committed by writing its payload first, so a surviving payload proves a
+/// restorable snapshot existed. The rebuilt entry stores `size: payload byte
+/// length` (the payload *is* the Cap'n Proto snapshot, so this recovers the
+/// exact original value). Payloads whose rows cannot be read are dropped from
+/// the rebuilt index but left in place ("quarantined"): never deleted, invisible
+/// to the UI and to retention, available for manual recovery.
+///
+/// Callers already holding the per-account index lock must use
+/// [`load_index_locked`]; this wrapper takes it for everyone else so a
+/// rebuild on the read path cannot interleave with `apply_retention`'s
+/// prune + payload deletion (which would resurrect entries whose payloads
+/// were just deleted).
+async fn load_index<T: CrdtModel>(account_key: &[u8]) -> Result<Vec<SnapshotEntry>> {
+    let _guard = lock_store(&snapshot_index_lock_key(T::ID, account_key)).await;
+    load_index_locked::<T>(account_key).await
+}
+
+/// [`load_index`] for callers already holding `snapshot_index_lock_key`.
+async fn load_index_locked<T: CrdtModel>(account_key: &[u8]) -> Result<Vec<SnapshotEntry>> {
+    let ik = index_key(T::ID, account_key);
+    let table = Table::open(SNAPSHOTS_TABLE, SNAPSHOTS_COLS).await?;
+    match table.load_opt(COL_INDEX, &ik).await? {
+        None => Ok(Vec::new()),
+        Some(bytes) => match deserialize_index(&bytes) {
+            Ok(entries) => Ok(entries),
+            Err(parse_err) => rebuild_index::<T>(&table, account_key, &ik, &bytes, &parse_err).await,
+        },
+    }
+}
+
+/// Rebuilds the index for one model/account from surviving payload rows.
+///
+/// Writes the rebuilt index with a single atomic batch that (1) quarantines
+/// the corrupt index bytes under `quarantine_key(ik)` and (2) stores the new
+/// index. On a failure mid-way the table is left either with both rows or with
+/// the original corrupt row intact — never with a silently truncated history.
+async fn rebuild_index<T: CrdtModel>(
+    table: &Table,
+    account_key: &[u8],
+    ik: &[u8],
+    corrupt_bytes: &[u8],
+    parse_err: &anyhow::Error,
+) -> Result<Vec<SnapshotEntry>> {
+    warn!(
+        model = T::ID,
+        error = %parse_err,
+        "snapshot index is corrupt; rebuilding from payload rows"
+    );
+
+    let payload_keys = table
+        .raw()
+        .get_keys(COL_PAYLOAD)
+        .await
+        .context("failed to scan snapshot payloads for index rebuild")?;
+
+    let mut rows: Vec<(u64, u32)> = Vec::new();
+    let mut unreadable = 0usize;
+    for raw_key in &payload_keys {
+        let Some(timestamp) = parse_payload_key(raw_key, T::ID, account_key) else {
+            continue;
+        };
+        match table.load_opt(COL_PAYLOAD, raw_key).await {
+            Ok(Some(bytes)) => rows.push((timestamp, capnp_u32(bytes.len()))),
+            Ok(None) | Err(_) => unreadable += 1,
+        }
+    }
+
+    let entries = rebuild_entries(rows);
+    if entries.is_empty() {
+        // Nothing to rebuild from: keep the corrupt bytes under a fresh
+        // quarantine key and refuse to continue rather than hand out an
+        // empty history or overwrite the only evidence.
+        let qkey = quarantine_key(ik, quarantine_nonce());
+        table
+            .apply_batch(&[], &[(COL_INDEX, &qkey, corrupt_bytes)])
+            .await
+            .context("failed to quarantine corrupt snapshot index")?;
+        return Err(anyhow!(
+            "snapshot index for model {} is corrupt and no snapshot payloads survive; \
+             corrupt index bytes preserved under a quarantine key in the snapshots table; \
+             manual recovery required",
+            T::ID
+        ));
+    }
+    let index_bytes = serialize_index(&entries);
+    let qkey = quarantine_key(ik, quarantine_nonce());
+
+    table
+        .apply_batch(
+            &[],
+            &[
+                (COL_INDEX, &qkey, corrupt_bytes),
+                (COL_INDEX, ik, &index_bytes),
+            ],
+        )
+        .await
+        .context("failed to write rebuilt snapshot index")?;
+
+    if unreadable > 0 {
+        warn!(
+            model = T::ID,
+            unreadable,
+            "snapshot rebuild quarantined payload rows that would not decode; leaving them in place"
+        );
+    }
+    warn!(
+        model = T::ID,
+        recovered = entries.len(),
+        "snapshot index rebuilt from payloads"
+    );
+    notify_snapshots_changed();
+    Ok(entries)
 }
 
 fn snapshot_index_key_matches_account(key: &[u8], account_key: &[u8]) -> bool {
@@ -274,9 +458,8 @@ async fn append_snapshot_entry<T: CrdtModel>(
     snapshot_bytes: &[u8],
     retention_policy: Option<RetentionPolicy>,
 ) -> Result<()> {
-    let ik = index_key(T::ID, account_key);
     let _guard = lock_store(&snapshot_index_lock_key(T::ID, account_key)).await;
-    let mut entries = load_index(&ik).await?;
+    let mut entries = load_index_locked::<T>(account_key).await?;
 
     // The newest entry already holds these exact bytes: a second entry would
     // add no restorable state and, under `MAX_SNAPSHOTS`, evict a distinct one
@@ -421,10 +604,10 @@ pub async fn maybe_compact<T: CrdtModel>(
 /// Lists the retained snapshot history for a model, oldest first.
 ///
 /// Every listed entry has a retained payload: the payload row is written
-/// before its index entry, so the two always pair up.
+/// before its index entry, so the two always pair up. A corrupt index is
+/// rebuilt from the surviving payloads (see [`load_index`]).
 pub async fn list_snapshots<T: CrdtModel>(account_key: &[u8]) -> Result<Vec<SnapshotEntry>> {
-    let ik = index_key(T::ID, account_key);
-    load_index(&ik).await
+    load_index::<T>(account_key).await
 }
 
 /// Records a manual snapshot and retains its restorable payload.
@@ -476,9 +659,8 @@ pub async fn restore_to_snapshot<T: CrdtModel>(account_key: &[u8], timestamp: u6
 pub async fn apply_retention<T: CrdtModel>(account_key: &[u8]) -> Result<()> {
     let _account_guard = lock_store(account_key).await;
     let policy = load_user_retention_policy(account_key).await?;
-    let ik = index_key(T::ID, account_key);
     let _guard = lock_store(&snapshot_index_lock_key(T::ID, account_key)).await;
-    let mut entries = load_index(&ik).await?;
+    let mut entries = load_index_locked::<T>(account_key).await?;
     let dropped = prune_entries_with_dropped(&mut entries, Some(policy));
     if dropped.is_empty() {
         return Ok(());
@@ -512,7 +694,7 @@ pub async fn delete_all_for_account(account_key: &[u8]) -> Result<()> {
     for (col, matches) in [
         (
             COL_INDEX,
-            snapshot_index_key_matches_account as fn(&[u8], &[u8]) -> bool,
+            index_key_matches_account as fn(&[u8], &[u8]) -> bool,
         ),
         (
             COL_PAYLOAD,

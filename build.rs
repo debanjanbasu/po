@@ -15,7 +15,6 @@ mod build_about;
 use anyhow::{Context, Result, ensure};
 use std::{
     env, fs,
-    hash::{Hash, Hasher},
     path::{Path, PathBuf},
 };
 
@@ -25,17 +24,25 @@ const DICT_SIZE: usize = 16_384;
 const TRAINER_VERSION: u32 = 1;
 
 /// Deterministic hash of training parameters and samples, for the cache key.
-/// `DefaultHasher` (`SipHash` with fixed keys) is deterministic across runs and
-/// processes; the hash only has to match the app's own `.zdict.hash` file.
+/// FNV-1a 64-bit over the same byte sequence; stable across toolchains and
+/// platforms (unlike `DefaultHasher`, whose output is not guaranteed).
 fn hash_samples(samples: &[Vec<u8>]) -> u64 {
-    let mut hasher = std::hash::DefaultHasher::new();
-    DICT_SIZE.hash(&mut hasher);
-    TRAINER_VERSION.hash(&mut hasher);
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = FNV_OFFSET;
+    let mut mix = |bytes: &[u8]| {
+        for &b in bytes {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(FNV_PRIME);
+        }
+    };
+    mix(&(DICT_SIZE as u64).to_le_bytes());
+    mix(&u64::from(TRAINER_VERSION).to_le_bytes());
     for sample in samples {
-        sample.len().hash(&mut hasher);
-        hasher.write(sample);
+        mix(&(sample.len() as u64).to_le_bytes());
+        mix(sample);
     }
-    hasher.finish()
+    hash
 }
 
 /// Check if cached dict and hash file match the current training cache key.
@@ -49,6 +56,16 @@ fn is_cached(dict_path: &Path, expected_hash: u64) -> bool {
         return false;
     };
     stored.trim() == expected_hash.to_string()
+}
+
+/// Write `contents` to `path` atomically: write to a sibling temp file, then rename.
+fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("tmp");
+    let tmp = path.with_extension(format!("{ext}.tmp-{}", std::process::id()));
+    fs::write(&tmp, contents).with_context(|| format!("failed to write {}", tmp.display()))?;
+    fs::rename(&tmp, path)
+        .with_context(|| format!("failed to rename {} to {}", tmp.display(), path.display()))?;
+    Ok(())
 }
 
 /// Train a zstd dictionary from samples, writing both the dict and hash file.
@@ -75,10 +92,8 @@ fn train_dict(name: &str, samples: &[Vec<u8>], dict_dir: &Path) -> Result<()> {
     let dict = zstd::dict::from_samples(&refs, DICT_SIZE)
         .with_context(|| format!("failed to train {name} dictionary"))?;
 
-    fs::write(&dict_path, &dict).with_context(|| format!("failed to write {name}.zdict"))?;
-    fs::write(&hash_path, hash.to_string())
-        .with_context(|| format!("failed to write {name}.zdict.hash"))?;
-
+    write_atomic(&dict_path, &dict)?;
+    write_atomic(&hash_path, hash.to_string().as_bytes())?;
     println!(
         "cargo:warning=Trained {name} dictionary: {} bytes from {} samples",
         dict.len(),

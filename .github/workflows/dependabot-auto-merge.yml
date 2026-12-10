@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 5
     steps:
-      - name: Enable squash auto-merge for the verified Dependabot PR
+      - name: Enable squash auto-merge for verified patch/minor Dependabot PRs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -30,13 +30,27 @@ jobs:
               | select(.head.sha == $sha and .head.ref == $branch and .head.repo.full_name == $repo)
               | .number' "$GITHUB_EVENT_PATH" |
             while read -r pr_number; do
-              if gh api "repos/$REPO/pulls/$pr_number" |
-                jq -e --arg sha "$HEAD_SHA" --arg branch "$HEAD_BRANCH" --arg repo "$REPO" \
-                  '.user.login == "dependabot[bot]"
-                    and .head.sha == $sha
-                    and .head.ref == $branch
-                    and .head.repo.full_name == $repo' >/dev/null
-              then
-                gh pr merge --auto --squash --repo "$REPO" "$pr_number"
+              pr_json="$(gh api "repos/$REPO/pulls/$pr_number")"
+              if ! jq -e --arg sha "$HEAD_SHA" --arg branch "$HEAD_BRANCH" --arg repo "$REPO" \
+                '.user.login == "dependabot[bot]"
+                  and .head.sha == $sha
+                  and .head.ref == $branch
+                  and .head.repo.full_name == $repo' <<<"$pr_json" >/dev/null; then
+                continue
               fi
+              # Dependabot prints `- **Update Type**: version-update:semver-*` in
+              # every PR body; majors are excluded so they always wait for a human.
+              update_type="$(jq -r '.body // ""' <<<"$pr_json" | grep -oiE 'version-update:semver-(major|minor|patch)' | head -1 || true)"
+              case "$update_type" in
+                version-update:semver-major)
+                  echo "PR #$pr_number is a major update; skipping auto-merge" >&2
+                  continue
+                  ;;
+                version-update:semver-minor|version-update:semver-patch)
+                  gh pr merge --auto --squash --repo "$REPO" "$pr_number"
+                  ;;
+                *)
+                  echo "PR #$pr_number: no semver update type found in body; skipping auto-merge" >&2
+                  ;;
+              esac
             done

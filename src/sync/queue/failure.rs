@@ -82,7 +82,31 @@ async fn mark_dead_lettered_feed_failed(op: &PendingOperation) {
         );
     }
 }
+
 impl SyncQueue {
+    /// The DHT is unavailable: this is not evidence against the op, so no
+    /// delivery budget is consumed and nothing dead-letters. But leaving
+    /// the op `scheduled_at <= now` would re-dispatch it on every stray
+    /// notify during the outage, so pin a floor on the next attempt and
+    /// let the wake timer or the next readiness edge re-drive it. The
+    /// floor is deliberately not tied to `attempts` (that is the delivery
+    /// budget); per-op outage backoff would need a schema field.
+    async fn defer_for_offline_dht(&self, mut op: PendingOperation) {
+        const OFFLINE_RETRY_FLOOR_MS: u64 = 5_000;
+        let (_, backoff_base, max_backoff) = queue_policy::retry_params(op.op_type);
+        let delay = backoff_base.max(OFFLINE_RETRY_FLOOR_MS).min(max_backoff);
+        let now = now_epoch_millis();
+        let stored_prior = op.clone();
+        op.scheduled_at = now.saturating_add(delay);
+        op.last_error = "Waiting for the DHT to become reachable".to_string();
+        nonfatal!(
+            "sync.queue",
+            "Failed to reschedule op deferred to the DHT outage",
+            pending_ops::update_op(op.clone(), Some(&stored_prior)).await
+        );
+        self.schedule_wake_if_earlier_inner(now.saturating_add(delay));
+    }
+
     pub(super) async fn handle_failure(&self, mut op: PendingOperation, error: Error) {
         if is_account_deleted(op.identity_key.as_ref()) {
             self.handle_deleted_account_drop(op).await;
@@ -94,15 +118,10 @@ impl SyncQueue {
             return;
         }
 
-        // An attempt made while Veilid will not serve an open is not evidence
-        // against the op: don't consume retry budget, don't dead-letter, don't
-        // report. The op stays ready as-is; the readiness edge in
-        // `handle_attachment` re-notifies the queue the moment the DHT
-        // becomes usable.
         if !network_status().read().dht_ready() {
+            self.defer_for_offline_dht(op).await;
             return;
         }
-
         // A DELIVERED-but-unacked invite (and a mid-rotation op) is not a
         // delivery failure, so it is not reported as one. Only real "peer
         // offline / no route" failures are.

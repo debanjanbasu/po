@@ -138,7 +138,9 @@ the generalization of that pattern across the whole app:
   `spawn_session_scoped` (epoch fencing), and routes failures to
   `BACKGROUND_ERRORS` through `report_nonfatal` — the same path the deep-link
   consumer uses. Destructive intents resolve to
-  `IntentOutcome::NeedsConfirmation` before any action runs.
+  `IntentOutcome::NeedsConfirmation` before any action runs, and every
+  non-`Done` outcome is surfaced as a toast via the shared
+  `show_deep_link_notice` helper (see "Renderable outcomes" below).
 - The typed `Overlay` stack (`ACTIVE_OVERLAY` + `open_overlay`) is the intended
   presentation target for `OpenActivity`, `OpenQrScanner`, and `ShowToast`;
   those read-only intents currently resolve without an action until that
@@ -174,22 +176,32 @@ screen integration land with the AI capability itself.
 ### Renderable outcomes (P0.8)
 
 `dispatch` resolves every intent through `ResolvedIntent::outcome` and passes
-the resulting `IntentOutcome` to `handle_outcome`. All four variants are
-renderable through `src/ai/dispatch.rs`; none is `warn!`-only and no intent is
-silently dropped:
+the resulting `IntentOutcome` to `handle_outcome`. Every variant is then
+surfaced to the user through `show_deep_link_notice` (the same toast surface
+the deep-link path uses), with one deliberate exception: `Done` is silent,
+because the only dispatched path today is the harness-only deep-link send,
+and a toast on every send would be noise. All four variants are renderable
+through `src/ai/dispatch.rs`; none is `warn!`-only and no intent is silently
+dropped:
 
-- `IntentOutcome::Done` → renderable `"Done."`.
-- `IntentOutcome::NeedsConfirmation(intent)` → renderable confirmation message;
+- `IntentOutcome::Done` → rendered as `"Done."`; deliberately not toasted by
+  `dispatch` (the deep-link send path stays silent).
+- `IntentOutcome::NeedsConfirmation(intent)` → toasted notice naming the
+  destructive action that would run, e.g. "Confirmation required: this would
+  delete this account and all of its data. Nothing happens until you confirm.";
   `requires_confirmation` is `true` and `intent` is returned for a surface to
   display. Destructive intents are never auto-dispatched.
-- `IntentOutcome::Clarification(question)` → renderable follow-up question.
-- `IntentOutcome::NotSupported` → renderable `"Not supported."`; unimplemented
-  intents resolve here instead of a silent no-op.
+- `IntentOutcome::Clarification(question)` → the follow-up question, toasted.
+- `IntentOutcome::NotSupported` → renderable `"Not supported."`, toasted;
+  unimplemented intents resolve here instead of a silent no-op.
 
 `render_outcome(&IntentOutcome) -> IntentOutcomeRendering` produces the display
 data; `handle_outcome(&IntentOutcome) -> IntentOutcomeRendering` returns it.
 `IntentOutcomeRendering` has `message`, `requires_confirmation`, and `intent`.
-No shared buttons or routes are edited to render this.
+`dispatch` consumes the rendering: it passes it to `surface_outcome`, which
+shows everything except `Done` through `show_deep_link_notice` (the
+`ToastKind::Info` toast rendered by `DeepLinkToast`). No shared buttons or
+routes are edited to render this.
 
 Confidence policy is unchanged: `CONFIDENCE_THRESHOLD` (`0.75`),
 `CLARIFY_THRESHOLD` (`0.5`), `ESCALATE_THRESHOLD` (`0.3`), `is_destructive`,

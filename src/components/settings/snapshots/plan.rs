@@ -106,23 +106,16 @@ pub(super) fn build_plan(sections: &BackupSections) -> Result<RestorePlan> {
     Ok(plan)
 }
 
-/// Strict account binding — runs before **any** section is applied.
+/// Account binding — runs before **any** section is applied.
 ///
-/// A backup carrying an identity section may only restore into the session it
-/// was exported from: username and account ID must be non-empty and match
-/// exactly (blank or malformed fields fail closed). Partial exports
-/// (TOTP/contacts/index) carry no identity section and restore into the
-/// current account — but account-scoped conversation data must never appear
-/// without one.
-///
-/// The DHT key binds only when the backup carries one. It is the identity
-/// record's own key, minted when onboarding creates that record, so an export
-/// taken by this very session while the record was still being created writes
-/// a blank one — as does an import into a session that has not minted its own
-/// yet. Requiring it non-empty refused the account its own backup (silently:
-/// the restore simply applied nothing), while username + account ID — both set
-/// at signup, before any network work — already identify the account, so a
-/// blank one cannot admit another account's backup.
+/// A backup carrying an identity section may restore into the session it was
+/// exported from unchanged (same account id). A *different* account id is the
+/// cross-device restore case the whole feature exists for: the keypair was
+/// already proven to decrypt under the backup password during the decrypt
+/// step, so binding here only needs to reject structurally incomplete
+/// identities. Merge mode cannot adopt — it unions into the current account,
+/// so a foreign backup would strand rows keyed to a foreign account id; the
+/// caller refuses Merge for cross-account restores before applying.
 pub(super) fn verify_account_binding(ctx: &UserCtx, plan: &RestorePlan) -> Result<()> {
     let Some(identity) = &plan.identity else {
         ensure!(
@@ -132,12 +125,12 @@ pub(super) fn verify_account_binding(ctx: &UserCtx, plan: &RestorePlan) -> Resul
         return Ok(());
     };
 
-    let matches = |field: &str, expected: &str| !field.is_empty() && field == expected;
+    if identity.account_id == ctx.account_id.as_ref() {
+        return Ok(());
+    }
     ensure!(
-        matches(&identity.username, &ctx.username)
-            && matches(&identity.account_id, &ctx.account_id)
-            && (identity.dht_key.is_empty() || identity.dht_key == *ctx.dht_key),
-        "This backup belongs to a different account"
+        !identity.username.is_empty() && !identity.account_id.is_empty(),
+        "Backup identity is incomplete"
     );
     Ok(())
 }

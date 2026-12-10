@@ -1,5 +1,6 @@
-//! Login and signup page. Uses a reactive auto-login pattern: credential
-//! validation triggers automatically whenever the username/password signals change.
+//! Login and signup page. Credential checks run only on explicit submit (the
+//! sign-in button or the Enter key); input changes only update live validation
+//! state.
 
 use crate::{
     LOGO,
@@ -15,14 +16,13 @@ use crate::{
     session::phase::{SESSION, SessionPhase},
     storage::background_errors::report_nonfatal,
     user::{
-        self, AuthOutcome, clear_pending_admission_effects, stage_local_auth,
+        self, AuthOutcome, GatedOutcome, clear_pending_admission_effects, stage_local_auth,
         validation::{password_rule_hint, validate_password_msg, validate_username},
     },
 };
 use dioxus::{CapturedError, prelude::*};
 use std::borrow::Cow;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
 enum AuthStatus {
     NotFound,
     Incorrect,
@@ -46,7 +46,7 @@ fn reset_signup_state(
     }
 }
 
-/// Shared staleness check for the login effect and the signup click: the
+/// Shared staleness check for the login submit and the signup click: the
 /// captured form snapshot must be unchanged and the session must not have
 /// admitted anyone. Superseded *tasks* are dropped by `use_action`'s automatic
 /// cancellation, so no manual attempt-id matching is needed here; a superseded
@@ -120,12 +120,12 @@ pub fn LoginSignup() -> Element {
         async move {
             let is_current =
                 || snapshot_is_current(&attempt, &username_value, &password_value, remember_me);
-            let result = user::check_credentials(&attempt.0, &attempt.1).await;
+            let result = user::check_credentials_gated(&attempt.0, &attempt.1).await;
             if !is_current() {
                 return Ok(());
             }
             match result {
-                Ok(AuthOutcome::Authenticated(user)) => {
+                Ok(GatedOutcome::Ran(AuthOutcome::Authenticated(user))) => {
                     let mut user = *user;
                     stage_local_auth(&mut user, attempt.2);
                     match finalize_admission_ui(
@@ -143,11 +143,16 @@ pub fn LoginSignup() -> Element {
                         ))),
                     }
                 }
-                Ok(AuthOutcome::NotFound) => {
+                Ok(GatedOutcome::Ran(AuthOutcome::NotFound)) => {
                     status.set(Some(AuthStatus::NotFound));
                 }
-                Ok(AuthOutcome::Incorrect) => {
+                Ok(GatedOutcome::Ran(AuthOutcome::Incorrect)) => {
                     status.set(Some(AuthStatus::Incorrect));
+                }
+                Ok(GatedOutcome::Locked { until }) => {
+                    status.set(Some(AuthStatus::Error(Cow::Owned(format!(
+                        "Too many attempts. Try again after {until}."
+                    )))));
                 }
                 Err(err) => {
                     report_nonfatal("auth.login_signup", "Credential check failed", &err);
@@ -206,43 +211,17 @@ pub fn LoginSignup() -> Element {
         }
     });
 
+    // The create-account button appears once a submit tells us no local user
+    // exists for these credentials.
     let show_create = use_memo(move || matches!(*status.read(), Some(AuthStatus::NotFound)));
 
-    use_effect(move || {
-        // A pairing payload can arrive two ways: a deep link, or the harness
-        // environment seam (a device with no typing channel). Both route to
-        // the pairing form.
-        if deep_link::has_pending_pairing() || crate::config::e2e::pairing_payload().is_some() {
-            nav.replace(AuthRoute::Pairing);
-        }
-    });
-
-    // Reactive auto-login: whenever username or password changes (and both are
-    // valid), spawn a credential check. Superseded auth/signup tasks are
-    // actively cancelled on input changes, any staged post-admission effects
-    // are cleared before a new attempt can win, and completed results are still
-    // discarded by comparing the current signals against the captured snapshot
-    // before mutating auth state.
-    use_effect(move || {
-        if matches!(*SESSION.read(), SessionPhase::Authenticated(_)) {
-            auth_attempt.cancel();
-            signup_attempt.cancel();
-            if auth_gate.peek().is_some() {
-                auth_gate.clear();
-            }
+    // Explicit submit is the only path that runs credential verification.
+    // Typing only updates validation state; nothing here hashes on keystroke.
+    let mut submit_login = move || {
+        if matches!(*SESSION.peek(), SessionPhase::Authenticated(_)) {
             return;
         }
         if !(username.is_valid)() || !(password.is_valid)() || signup_attempt.pending() {
-            if auth_attempt.pending() {
-                auth_attempt.reset();
-                clear_pending_admission_effects();
-            }
-            if status.peek().is_some() {
-                status.set(None);
-            }
-            if auth_gate.peek().is_some() {
-                auth_gate.clear();
-            }
             return;
         }
         let attempt = ((username.value)(), (password.value)(), remember_me());
@@ -253,7 +232,18 @@ pub fn LoginSignup() -> Element {
             status.set(None);
         }
         auth_attempt.call(attempt);
+    };
+
+
+    use_effect(move || {
+        // A pairing payload can arrive two ways: a deep link, or the harness
+        // environment seam (a device with no typing channel). Both route to
+        // the pairing form.
+        if deep_link::has_pending_pairing() || crate::config::e2e::pairing_payload().is_some() {
+            nav.replace(AuthRoute::Pairing);
+        }
     });
+
 
     rsx! {
         CenteredPage {
@@ -307,6 +297,17 @@ pub fn LoginSignup() -> Element {
                             },
                         }
                         p { class: "validator-hint", {password_rule_hint()} }
+                    }
+                    button {
+                        class: "btn btn-primary btn-square btn-sm join-item",
+                        id: "login-submit-button",
+                        "aria-label": "Sign in",
+                        disabled: auth_attempt.pending() || signup_attempt.pending(),
+                        onclick: move |_| submit_login(),
+                        span {
+                            class: "icon-[line-md--login]",
+                            "aria-hidden": "true",
+                        }
                     }
                     if show_create() {
                         button {

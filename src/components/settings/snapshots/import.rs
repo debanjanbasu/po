@@ -20,15 +20,46 @@ use crate::{
         background_errors::report_nonfatal,
         backup::{self, IDENTITY_SECTION_ID, IdentityBackup},
     },
-    user::{ctx::UserCtx, validation::validate_password_msg, verify_backup_keypair},
+    user::{ctx::UserCtx, restore_backup_keypair, validation::validate_password_msg},
 };
 
 use super::{
     plan::{RestoreMode, apply_conversations, apply_model, build_plan, verify_account_binding},
-    shared::ImportState,
+    shared::{ImportState, RestoredIdentity},
 };
 
 const BACKUP_INPUT_ID: &str = "backup-import-file";
+
+/// Adopts a verified backup identity as the active account: re-derives the
+/// account secret from the password the user just proved, persists the user
+/// row, and completes admission exactly like a login.
+///
+/// The keypair is re-encrypted under the fresh secret — the decrypt in the
+/// password modal proved the password opens the backup, and the secret it
+/// derives is exactly what the stored ciphertext used on the exporting
+/// device.
+async fn adopt_backup_identity(
+    state: &ImportState,
+    identity: &RestoredIdentity,
+    keypair: veilid_core::KeyPair,
+) -> anyhow::Result<UserCtx> {
+    use crate::helpers::encryption::derive_dht_secret_from_password;
+
+    let password = Zeroizing::new(state.password.read().clone());
+    let dht_secret = derive_dht_secret_from_password(&password, &identity.account_id).await?;
+    let mut user = crate::user::User::new(
+        identity.username.clone(),
+        identity.dht_key.clone(),
+        identity.account_id.clone(),
+        crate::user::encrypt_keypair(&keypair, &dht_secret).await?,
+        keypair,
+    );
+    user.runtime.dht_secret = Some(dht_secret);
+    user.runtime.password_hash = Some(password);
+    crate::user::store::store_user(&user).await?;
+    crate::user::admit_user(user).await?;
+    UserCtx::try_current().ok_or_else(|| anyhow!("Adopted identity did not admit"))
+}
 
 /// Import/restore file picker section.
 #[component]
@@ -215,21 +246,36 @@ pub(super) fn ImportPasswordModal(import_dialog_id: String, mut state: ImportSta
                             {
                                 match IdentityBackup::decode(data) {
                                     Ok(identity) => {
-                                        verify_backup_keypair(
-                                            &ctx.username,
+                                        // The keypair decrypt is the oracle: it
+                                        // proves the password opens the backup's
+                                        // own account (the KDF salts with that
+                                        // account's ID), independent of which
+                                        // session is active.
+                                        restore_backup_keypair(
                                             &password,
                                             &identity.account_id,
                                             &identity.keypair_nonce,
                                             &identity.keypair_ciphertext,
                                         )
                                         .await
+                                        .map(|keypair| (Some(identity), Some(keypair)))
                                     }
                                     Err(e) => Err(e),
                                 }
                             } else {
-                                Ok(())
+                                Ok((None, None))
                             };
-                            identity_check.map(|()| sections)
+                            identity_check.map(|(identity, keypair)| {
+                                if let Some(identity) = identity {
+                                    state.identity.set(Some(RestoredIdentity {
+                                        username: identity.username,
+                                        dht_key: identity.dht_key,
+                                        account_id: identity.account_id,
+                                    }));
+                                }
+                                state.keypair.set(keypair);
+                                sections
+                            })
                         }
                         Err(e) => Err(e),
                     }
@@ -397,6 +443,39 @@ pub(super) fn ImportMergeModal(import_merge_dialog_id: String, mut state: Import
             };
 
             let mut errors = Vec::new();
+            // Cross-account restore: adopt the backup identity wholesale, the
+            // same way pairing stages a device login. The keypair already
+            // decrypted under the backup password (the oracle passed in the
+            // password modal), so the restored session is real. Sections then
+            // apply under the *backup's* account context, so row keys land in
+            // the right namespace.
+            let adopted_identity = state
+                .identity
+                .read()
+                .as_ref()
+                .map(|identity| RestoredIdentity {
+                    username: identity.username.clone(),
+                    dht_key: identity.dht_key.clone(),
+                    account_id: identity.account_id.clone(),
+                });
+            let adopted_keypair = (state.keypair)();
+            let ctx = if let (Some(identity), Some(keypair)) =
+                (adopted_identity, adopted_keypair)
+                && identity.account_id != ctx.account_id.as_ref()
+            {
+                match adopt_backup_identity(&state, &identity, keypair).await {
+                    Ok(adopted) => adopted,
+                    Err(e) => {
+                        report_nonfatal("settings.backup", "Identity adoption failed", &e);
+                        state.error.set(Some(e.to_string()));
+                        state.sections.set(Some(sections));
+                        applying.set(false);
+                        return;
+                    }
+                }
+            } else {
+                ctx
+            };
             // Conversations next (index + data as one atomic unit), then the
             // small independent models.
             if let Err(e) = apply_conversations(

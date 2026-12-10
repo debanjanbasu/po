@@ -5,48 +5,48 @@ updates:
   - package-ecosystem: cargo
     directory: /
     target-branch: main
-    open-pull-requests-limit: 100
+    open-pull-requests-limit: 10
     schedule:
-      interval: daily
+      interval: weekly
 
   - package-ecosystem: npm
     directory: /
     target-branch: main
-    open-pull-requests-limit: 100
+    open-pull-requests-limit: 10
     schedule:
-      interval: daily
+      interval: weekly
 
   - package-ecosystem: github-actions
     directory: /
     target-branch: main
-    open-pull-requests-limit: 100
+    open-pull-requests-limit: 10
     schedule:
-      interval: daily
+      interval: weekly
 
   - package-ecosystem: swift
     directory: /native/apple
     target-branch: main
-    open-pull-requests-limit: 100
+    open-pull-requests-limit: 10
     schedule:
       interval: weekly
 
   - package-ecosystem: gradle
     directory: /native/android/biometric
     target-branch: main
-    open-pull-requests-limit: 100
+    open-pull-requests-limit: 10
     schedule:
       interval: weekly
 
   - package-ecosystem: gradle
     directory: /native/android/qrscanner
     target-branch: main
-    open-pull-requests-limit: 100
+    open-pull-requests-limit: 10
     schedule:
       interval: weekly
 
   - package-ecosystem: gradle
     directory: /native/android/share
     target-branch: main
-    open-pull-requests-limit: 100
+    open-pull-requests-limit: 10
     schedule:
       interval: weekly

@@ -3,6 +3,7 @@
 use crate::{
     chat::{manager::cancel_all_watches, signal as peer_signal},
     compression::samples::clear_collector,
+    nonfatal,
     session::{
         epoch::{self as session_epoch},
         phase::{self as session_phase, SESSION},
@@ -92,6 +93,14 @@ pub async fn log_out() -> Result<()> {
         store::clear_last_active().await?;
         clear_collector();
         session_crypto::clear_session_crypto(name);
+        // Logout must erase the remembered credential too, not just the
+        // session bits — otherwise the wrapped hash survives logout and can
+        // unlock the device later without the password.
+        nonfatal!(
+            "user.auth",
+            "Failed to delete remembered password hash on logout",
+            store::delete_password_hash(name).await
+        );
     }
     let (_child_teardown, _teardown) = teardown_active_session(dht_key.as_deref(), None).await;
     session_phase::clear_session();

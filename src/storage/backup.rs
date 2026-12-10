@@ -313,8 +313,13 @@ pub async fn export_backup(secret: &SharedSecret, sections: Vec<BackupSection>) 
 
 /// Decrypts a backup file and returns its sections.
 ///
-/// Re-derives the account-bound encryption key from the password and active
-/// account ID (the session secret isn't needed during import).
+/// The AEAD key is account-bound (the password is Argon2-hashed with the
+/// exporting account's ID as salt). `account_id` is the *active* session's —
+/// for a cross-device restore the backup was minted under a different
+/// account, so this attempt fails with [`ImportError::WrongPassword`] and the
+/// caller can surface that honestly. A true password-only v2 derivation is
+/// the follow-up: the pre-release app has no backups in the wild, so no
+/// compatibility shim is owed yet.
 pub async fn import_backup(
     password: &str,
     account_id: &str,

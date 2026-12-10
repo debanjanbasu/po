@@ -16,9 +16,9 @@ use crate::{
     compression::recompression,
     config::{compression, e2e},
     helpers::{encryption::get_cached_crypto_system, store_lock::recover_poison},
+    storage::background_errors::{ErrorSeverity, report_nonfatal_with_severity},
     veilid::table_store,
 };
-
 use super::{DictionaryError, DictionaryId, codec_pools};
 
 /// Embedded dictionary bytes — loaded at startup on all platforms.
@@ -243,16 +243,45 @@ async fn reload_dictionaries() -> Result<()> {
     if get_dict_arc(embedded).is_none() {
         persist_dict_version_locked(embedded, STRUCTURED_ZDICT.to_vec()).await?;
     }
-    let current = match table_store::load_dict_opt(ACTIVE_DICTIONARY_KEY).await? {
-        Some(bytes) => {
-            let version: DictionaryId = String::from_utf8(bytes)?.trim().parse()?;
-            if !matches!(version, DictionaryId::Content(_)) {
-                bail!("active dictionary must have a content identity");
+    let current = match table_store::load_dict_opt(ACTIVE_DICTIONARY_KEY).await {
+        Ok(Some(bytes)) => match String::from_utf8(bytes) {
+            Ok(text) => match text.trim().parse::<DictionaryId>() {
+                Ok(version) if matches!(version, DictionaryId::Content(_)) => Some(version),
+                Ok(_) => {
+                    report_nonfatal_with_severity(
+                        "compression.codec",
+                        ErrorSeverity::Visible,
+                        "Active dictionary marker is not a content identity; falling back to the embedded dictionary",
+                        text.trim(),
+                    );
+                    None
+                }
+                Err(error) => {
+                    report_nonfatal_with_severity(
+                        "compression.codec",
+                        ErrorSeverity::Visible,
+                        "Active dictionary marker is unreadable; falling back to the embedded dictionary",
+                        error,
+                    );
+                    None
+                }
+            },
+            Err(error) => {
+                report_nonfatal_with_severity(
+                    "compression.codec",
+                    ErrorSeverity::Visible,
+                    "Active dictionary marker is not valid UTF-8; falling back to the embedded dictionary",
+                    error,
+                );
+                None
             }
-            version
-        }
-        None => embedded,
-    };
+        },
+        Ok(None) => None,
+        Err(error) => return Err(error),
+    }
+    .unwrap_or(embedded);
+    // The trailing activate_cached_version_locked rewrites the marker with the
+    // resolved `current` identity, which self-heals a corrupt row.
     let dict = load_dict_version_inner(current)
         .await?
         .ok_or(DictionaryError::Missing(current))?;

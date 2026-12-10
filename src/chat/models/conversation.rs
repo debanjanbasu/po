@@ -324,8 +324,16 @@ pub(in crate::chat) async fn update_conversation_preview_for_account(
     timestamp: u64,
     unread_delta: Option<u32>,
 ) -> Result<()> {
+    // Strip control chars before truncation: newlines/tabs become a space so a
+    // multi-line message can't break the chat-list row layout; other control
+    // chars are dropped entirely.
     let preview: String = content
         .chars()
+        .filter_map(|c| match c {
+            '\n' | '\r' | '\t' => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
         .take(config::chat::PREVIEW_MAX_CHARS)
         .collect();
 

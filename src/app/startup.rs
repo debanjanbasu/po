@@ -111,15 +111,7 @@ async fn run_local_init() -> Result<()> {
     // session already owned by another actor, or complete_admission bailing
     // without setting a phase) must give way to the login form — the helper
     // no-ops when another actor moved the session on.
-    info!(
-        "DEBUG startup before anonymous transition: restoring={}",
-        matches!(&*SESSION.peek(), SessionPhase::Restoring)
-    );
     resolve_restore_to_anonymous();
-    info!(
-        "DEBUG startup after anonymous transition: anonymous={}",
-        matches!(&*SESSION.peek(), SessionPhase::Anonymous)
-    );
     Ok(())
 }
 /// Phase 2: Network attachment. Runs in the background — can fail and retry

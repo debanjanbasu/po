@@ -445,13 +445,8 @@ Restore is **plan-then-apply**: every section is decoded and validated (includin
 each conversation row) before anything mutates, so a malformed or mislabeled
 backup fails with local state untouched. Structural rules fail closed:
 unknown/duplicate sections abort; conversation data requires the conversation
-index. A backup carrying an identity section binds to the account whose ID it
-was encrypted under: same-ID restores apply as before, and a *different* ID
-(the cross-device case) requires the backup password to decrypt its keypair —
-that decrypt is the binding oracle — and then adopts the backup identity
-wholesale (persisted user row + admission) before sections apply, so row keys
-land in the backup's account namespace. Merge mode refuses cross-ID restores:
-merging foreign-account rows into the current namespace would strand them.
+index; a backup carrying identity restores only into the exact account
+(username + account ID + DHT key) it was exported from.
 
 Apply order: identity (failure aborts the whole restore) → conversations →
 TOTP → contacts. The `ConversationIndex` row and per-conversation rows share

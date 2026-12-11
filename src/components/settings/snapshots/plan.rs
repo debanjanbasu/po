@@ -106,16 +106,17 @@ pub(super) fn build_plan(sections: &BackupSections) -> Result<RestorePlan> {
     Ok(plan)
 }
 
-/// Account binding — runs before **any** section is applied.
+/// Strict account binding — runs before **any** section is applied.
 ///
-/// A backup carrying an identity section may restore into the session it was
-/// exported from unchanged (same account id). A *different* account id is the
-/// cross-device restore case the whole feature exists for: the keypair was
-/// already proven to decrypt under the backup password during the decrypt
-/// step, so binding here only needs to reject structurally incomplete
-/// identities. Merge mode cannot adopt — it unions into the current account,
-/// so a foreign backup would strand rows keyed to a foreign account id; the
-/// caller refuses Merge for cross-account restores before applying.
+/// A backup carrying an identity section may only restore into the session it
+/// was exported from: username and account ID must be non-empty and match
+/// exactly (blank or malformed fields fail closed). Partial exports
+/// (TOTP/contacts/index) carry no identity section and restore into the
+/// current session, except conversations-data, which requires identity.
+/// The identity section's keypair must also verify against the session —
+/// identity.toml is the same encrypted blob `po_session` already holds, so
+/// this check is a decryption oracle (AEAD error means "wrong account"), not
+/// a plaintext secret comparison.
 pub(super) fn verify_account_binding(ctx: &UserCtx, plan: &RestorePlan) -> Result<()> {
     let Some(identity) = &plan.identity else {
         ensure!(
@@ -125,12 +126,12 @@ pub(super) fn verify_account_binding(ctx: &UserCtx, plan: &RestorePlan) -> Resul
         return Ok(());
     };
 
-    if identity.account_id == ctx.account_id.as_ref() {
-        return Ok(());
-    }
+    let matches = |field: &str, expected: &str| !field.is_empty() && field == expected;
     ensure!(
-        !identity.username.is_empty() && !identity.account_id.is_empty(),
-        "Backup identity is incomplete"
+        matches(&identity.username, &ctx.username)
+            && matches(&identity.account_id, &ctx.account_id)
+            && (identity.dht_key.is_empty() || identity.dht_key == *ctx.dht_key),
+        "This backup belongs to a different account"
     );
     Ok(())
 }

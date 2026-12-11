@@ -6,9 +6,9 @@ use crate::{
         crypto_system, crypto_system_sync, derive_dht_secret_from_hash,
         derive_dht_secret_from_password,
     },
-    user::{EncryptedKeypair, NONCE_LEN},
+    user::{EncryptedKeypair, NONCE_LEN, session_crypto::get_session_crypto},
 };
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use std::str::{self, FromStr};
 use veilid_core::{KeyPair, Nonce, SharedSecret};
 use zeroize::Zeroizing;
@@ -67,18 +67,32 @@ pub(in crate::user) fn decrypt_keypair_with_secret(
 }
 
 /// Verifies that a backup identity's encrypted keypair decrypts under the
-/// backup password and returns the recovered keypair.
-///
-/// The backup password is hashed with the backup's account ID (the only salt
-/// form); the keypair decrypt is the oracle. Returns the keypair so the
-/// restore flow can adopt the backup identity.
-pub async fn restore_backup_keypair(
+/// backup password (or active session secret when unchanged) and matches the
+/// active session's keypair for `username`.
+pub async fn verify_backup_keypair(
+    username: &str,
     backup_password: &str,
     backup_account_id: &str,
     backup_nonce: &[u8],
     backup_ciphertext: &[u8],
-) -> Result<KeyPair> {
-    let secret = derive_dht_secret_from_password(backup_password, backup_account_id).await?;
-    decrypt_keypair_with_secret(backup_ciphertext, backup_nonce, &secret)
-        .map_err(|_| anyhow!("Backup keypair could not be decrypted"))
+) -> Result<()> {
+    let Some(session) = get_session_crypto(username) else {
+        bail!("No active session to verify backup against");
+    };
+
+    let decrypted_keypair = if let Ok(kp) =
+        decrypt_keypair_with_secret(backup_ciphertext, backup_nonce, &session.dht_secret)
+    {
+        kp
+    } else {
+        let backup_secret =
+            derive_dht_secret_from_password(backup_password, backup_account_id).await?;
+        decrypt_keypair_with_secret(backup_ciphertext, backup_nonce, &backup_secret)
+            .map_err(|_| anyhow!("Backup keypair could not be decrypted"))?
+    };
+
+    if decrypted_keypair != session.keypair {
+        bail!("Backup keypair does not match this account");
+    }
+    Ok(())
 }

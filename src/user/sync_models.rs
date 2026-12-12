@@ -18,7 +18,6 @@
 //!   field and migrate.
 
 use std::{
-    borrow::Borrow,
     collections::HashMap,
     convert::Infallible,
     fmt::{self, Display, Formatter},
@@ -115,11 +114,6 @@ impl FeatureId {
     }
 }
 
-impl Borrow<str> for FeatureId {
-    fn borrow(&self) -> &str {
-        &self.0
-    }
-}
 
 impl Display for FeatureId {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {

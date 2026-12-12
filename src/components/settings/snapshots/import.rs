@@ -10,7 +10,8 @@ use crate::{
     components::{
         settings::shell::SettingsCard,
         shared::{
-            AutoSubmitGate, ModalDialog, RetryButton, Spinner, SpinnerSize, close_modal_dialog,
+            AutoSubmitGate, ConfirmModal, ModalDialog, RetryButton, Spinner, SpinnerSize,
+            close_modal_dialog,
         },
     },
     config::backup::MAX_FILE_BYTES,
@@ -410,12 +411,12 @@ pub(super) fn ImportMergeModal(import_merge_dialog_id: String, mut state: Import
                 errors.push(format!("conversations: {e}"));
             }
             if let Some(totp) = &plan.totp
-                && let Err(e) = apply_model(&ctx, totp, mode).await
+                && let Err(e) = apply_model(&ctx, BackupModel::Totp(totp), mode).await
             {
                 errors.push(format!("totp: {e}"));
             }
             if let Some(contacts) = &plan.contacts
-                && let Err(e) = apply_model(&ctx, contacts, mode).await
+                && let Err(e) = apply_model(&ctx, BackupModel::Contacts(contacts), mode).await
             {
                 errors.push(format!("contacts: {e}"));
             }
@@ -451,11 +452,21 @@ pub(super) fn ImportMergeModal(import_merge_dialog_id: String, mut state: Import
     };
 
     rsx! {
-        ModalDialog {
+        ConfirmModal {
             dialog_id: import_merge_dialog_id,
             title: "Restore backup",
             close_disabled: applying(),
+            close_on_confirm: false,
+            cancel_disabled: applying(),
+            confirm_label: "Merge",
+            confirm_class: "btn-primary",
+            confirm_id: "backup-restore-merge",
+            confirm_disabled: applying(),
+            secondary_label: Some("Replace"),
+            secondary_id: Some("backup-restore-replace"),
+            on_secondary: move |()| apply_restore(RestoreMode::Replace),
             on_close: move |()| close_and_reset.call(()),
+            on_confirm: move |()| apply_restore(RestoreMode::Merge),
             div { class: "space-y-2",
                 p { class: "text-sm", "How should the restored data be applied?" }
                 div { class: "text-xs text-base-content/60 space-y-1",
@@ -473,28 +484,6 @@ pub(super) fn ImportMergeModal(import_merge_dialog_id: String, mut state: Import
                 }
                 if applying() {
                     p { class: "text-xs text-base-content/60", "Restoring local data..." }
-                }
-            }
-            div { class: "modal-action flex gap-2",
-                button {
-                    class: "btn btn-sm",
-                    disabled: applying(),
-                    onclick: move |_| close_and_reset.call(()),
-                    "Cancel"
-                }
-                button {
-                    id: "backup-restore-replace",
-                    class: "btn btn-sm btn-warning",
-                    disabled: applying(),
-                    onclick: move |_| apply_restore(RestoreMode::Replace),
-                    "Replace"
-                }
-                button {
-                    id: "backup-restore-merge",
-                    class: "btn btn-sm btn-primary",
-                    disabled: applying(),
-                    onclick: move |_| apply_restore(RestoreMode::Merge),
-                    "Merge"
                 }
             }
         }

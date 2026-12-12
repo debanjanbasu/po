@@ -108,12 +108,7 @@ jobs:
           cache-all-crates: true
 
       - name: Install desktop C build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang lld llvm libclang-dev pkg-config capnproto libdbus-1-dev \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev \
-            libayatana-appindicator3-dev librsvg2-dev libssl-dev
-          capnp --version
+        run: bash scripts/ci-setup-rust.sh --apt desktop
 
       - name: Lint desktop
         run: cargo clippy --locked --config 'target."cfg(target_os = \"linux\")".rustflags=["-Clink-arg=-fuse-ld=lld"]' --config 'host.rustflags=["-Clink-arg=-fuse-ld=lld"]' --features desktop -- -D warnings
@@ -161,12 +156,7 @@ jobs:
           cache-all-crates: true
 
       - name: Install desktop C build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang lld llvm libclang-dev pkg-config capnproto libdbus-1-dev \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev \
-            libayatana-appindicator3-dev librsvg2-dev libssl-dev
-          capnp --version
+        run: bash scripts/ci-setup-rust.sh --apt desktop
 
       - name: Build (desktop, locked)
         # No unit tests in this repo by policy — e2e coverage lives in test/.
@@ -211,10 +201,7 @@ jobs:
           cache-all-crates: true
 
       - name: Install Web C build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang lld llvm capnproto
-          capnp --version
+        run: bash scripts/ci-setup-rust.sh --apt web
 
       - name: Lint Web
         run: cargo clippy --locked --config 'host.rustflags=["-Clink-arg=-fuse-ld=lld"]' --target wasm32-unknown-unknown --features web -- -D warnings

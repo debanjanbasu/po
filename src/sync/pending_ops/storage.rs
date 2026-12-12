@@ -1,17 +1,34 @@
 //! Table store persistence for pending operations and dead-letter queue.
+//!
+//! `TableDB` is the only queue state: every read scans both columns, decodes
+//! the rows, and filters/sorts in memory. The first load after a restart
+//! also prunes crash residue left by partial transitions (completion and
+//! row-cleanup markers, rows shadowed by a same-id dead-letter row, and
+//! dedup duplicates — keeping the newest row per dedup key, with feed
+//! message IDs unioned into a feed winner) and seeds the id/sequence
+//! counters from the persisted maxima. Later loads skip the pruning: the
+//! enqueue/complete/dead-letter transitions are single atomic batches, so
+//! the residue shapes cannot reappear mid-session; if the prune batch
+//! itself fails it is retried on the next load instead of marking rows.
+
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use anyhow::Result;
 use futures_util::future::join_all;
 
 use crate::{
-    models::pending_operation::{PendingOperation, UnsupportedOpRow},
+    models::pending_operation::{OpType, PendingOperation, UnsupportedOpRow, seed_next_id},
     storage::background_errors::report_nonfatal,
     veilid::table_store::{self, Table},
 };
 
 use super::{
-    COL_DEAD_LETTER, COL_PENDING, PENDING_OPS_COLS, PENDING_OPS_TABLE, column_name, id_to_key,
-    indexes::with_indexes_mut, is_completion_marker, is_row_cleanup_marker,
+    COL_DEAD_LETTER, COL_PENDING, DedupKey, PENDING_OPS_COLS, PENDING_OPS_TABLE, SEQ_COUNTER,
+    SEQ_RESTART_GAP, column_name, dedup_key_for, id_to_key, is_completion_marker,
+    is_row_cleanup_marker, key_to_id,
 };
 
 async fn discard_corrupt_op(
@@ -31,14 +48,6 @@ async fn discard_corrupt_op(
         context,
         format!("{} id={id}: {detail}", column_name(col)),
     );
-    with_indexes_mut(|idx| {
-        if col == COL_PENDING {
-            idx.remove_pending_and_dedup(id, None);
-        } else {
-            idx.dismiss_dead_letter(id);
-        }
-    })
-    .await;
     Ok(())
 }
 
@@ -63,9 +72,8 @@ pub(super) async fn decode_row_for_id(
         // A row another build understands — a schema version this one does not
         // run, or an `OpType` variant it does not know — stays on disk and is
         // skipped like any other unreadable row: one such row must not abort
-        // the whole listing, park the drain for every account, or fail the
-        // startup rebuild behind it. Deleting it would discard durable work
-        // the writing build may still execute.
+        // the whole listing or park the drain for every account. Deleting it
+        // would discard durable work the writing build may still execute.
         Err(e) if e.downcast_ref::<UnsupportedOpRow>().is_some() => {
             report_nonfatal(
                 "sync.pending_ops",
@@ -146,7 +154,7 @@ pub(super) async fn delete_op(col: u32, id: u64) -> Result<()> {
         .await
 }
 
-/// Bounds concurrent queue-row reads per batch in listings and startup rebuilds.
+/// Bounds concurrent queue-row reads per batch in listings and loads.
 const LOAD_OPS_CHUNK: usize = 32;
 
 pub(super) async fn load_decoded_rows_by_ids(
@@ -170,7 +178,7 @@ pub(super) async fn load_decoded_rows_by_ids(
         .await;
 
         // Sequential processing phase: deserialize results and handle errors
-        // (error handling has side effects: delete + index mutation).
+        // (error handling has side effects: corrupt-row deletion).
         // Decoding each chunk before fetching the next keeps only one chunk
         // of raw row bytes live instead of every requested row at once.
         for (id, read_result) in read_results {
@@ -195,9 +203,49 @@ pub(super) async fn load_decoded_rows_by_ids(
     Ok(ops)
 }
 
-pub(super) async fn load_ops_by_ids(ids: &[u64], col: u32) -> Result<Vec<PendingOperation>> {
-    if ids.is_empty() {
-        return Ok(Vec::new());
+/// Whether the first-load crash-residue prune has been persisted.
+static PRUNED: AtomicBool = AtomicBool::new(false);
+
+/// Loads every queue row in both lanes: pending sorted by
+/// (`scheduled_at`, `sequence_number`, id), dead-letter by id. Marker rows
+/// are never returned. The first successful load also persists the
+/// crash-residue prune and seeds the id/sequence counters (see module doc).
+pub(super) async fn load_all_rows() -> Result<(Vec<PendingOperation>, Vec<PendingOperation>)> {
+    let table = Table::open(PENDING_OPS_TABLE, PENDING_OPS_COLS).await?;
+    let mut max_id = 0u64;
+    let mut max_seq = 0u64;
+    let mut pending: HashMap<u64, PendingOperation> = HashMap::new();
+    let mut dead_letter: HashMap<u64, PendingOperation> = HashMap::new();
+    let mut completion_marker_ids: BTreeSet<u64> = BTreeSet::new();
+    let mut stale: Vec<(u32, PendingOperation)> = Vec::new();
+
+    for column in [COL_PENDING, COL_DEAD_LETTER] {
+        let mut ids = Vec::new();
+        for key in table.raw().get_keys(column).await? {
+            match key_to_id(&key) {
+                Some(id) => {
+                    max_id = max_id.max(id);
+                    ids.push(id);
+                }
+                // Malformed key: not an op id at all, drop the row.
+                None => {
+                    table.delete(column, &key).await?;
+                }
+            }
+        }
+        for (id, op) in load_decoded_rows_by_ids(&table, &ids, column).await? {
+            max_seq = max_seq.max(op.sequence_number);
+            if is_completion_marker(&op) {
+                completion_marker_ids.insert(id);
+                stale.push((column, op));
+            } else if is_row_cleanup_marker(&op) {
+                stale.push((column, op));
+            } else if column == COL_DEAD_LETTER {
+                dead_letter.insert(id, op);
+            } else {
+                pending.insert(id, op);
+            }
+        }
     }
     let table = table_store::Table::open(PENDING_OPS_TABLE, PENDING_OPS_COLS).await?;
     Ok(load_decoded_rows_by_ids(&table, ids, col)

@@ -6,7 +6,6 @@
 mod delete_modal;
 mod export;
 mod import;
-mod plan;
 mod restore_modal;
 mod shared;
 
@@ -40,8 +39,8 @@ use export::ExportSection;
 use import::{ImportMergeModal, ImportPasswordModal, ImportSection};
 use restore_modal::RestoreConfirmModal;
 use shared::{
-    BackupSections, ImportState, SyncSurface, create_surface_snapshot,
-    list_surface_snapshots, restore_surface_snapshot,
+    ImportState, SyncSurface, create_surface_snapshot, list_surface_snapshots,
+    restore_surface_snapshot,
 };
 
 /// Returns a numeric rank for retention strictness (lower = stricter).

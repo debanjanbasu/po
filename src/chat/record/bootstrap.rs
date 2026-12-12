@@ -241,7 +241,7 @@ async fn publish_initial_state(
     let owner = conv_owner_keypair(&ctx.keypair, conv.manifest.created_at).await?;
     let conv_key = conv.conv_secret();
     store::with_record(manifest_key, Some(&owner), |key| async move {
-        // The public key-ring envelope is part of the atomic initial commit.
+        // The public key-ring envelope is the initial-commit marker.
         // Its presence means replay must not reset the roster or member feed.
         if let Some(bytes) =
             store::load_unencrypted(&key, ConversationKeyRing::SUBKEY, true).await?
@@ -283,40 +283,50 @@ async fn publish_initial_state(
             .roster
             .my_member_index(ctx.user.dht_key(), false)
             .context("Conversation owner is missing from its member slots")?;
-        store::with_transaction(vec![key.clone()], |tx| async move {
-            ensure!(
-                tx.get_raw(&key, ConversationKeyRing::SUBKEY)
-                    .await?
-                    .is_none(),
-                "Conversation was initialized concurrently; retry without resetting it"
-            );
-            tx.set(
-                &key,
-                ConversationManifest::SUBKEY,
-                manifest_bytes,
-                &conv_key,
-                None,
-            )
-            .await?;
-            tx.set(
-                &key,
-                ConversationRoster::SUBKEY,
-                roster_bytes,
-                &conv_key,
-                None,
-            )
-            .await?;
-            tx.set_unencrypted(&key, ConversationKeyRing::SUBKEY, key_ring_bytes)
-                .await?;
-            tx.set(
+        ensure!(
+            store::read_subkey_raw(&key, ConversationKeyRing::SUBKEY, true)
+                .await?
+                .is_none(),
+            "Conversation was initialized concurrently; retry without resetting it"
+        );
+        store::store_with_mode(
+            &key,
+            ConversationManifest::SUBKEY,
+            manifest_bytes,
+            Some(&conv_key),
+            store::StoreMode::StructuredEncrypted,
+        )
+        .await?
+        .require_written()?;
+        store::store_with_mode(
+            &key,
+            ConversationRoster::SUBKEY,
+            roster_bytes,
+            Some(&conv_key),
+            store::StoreMode::StructuredEncrypted,
+        )
+        .await?
+        .require_written()?;
+        store::store_with_mode(
+            &key,
+            ConversationKeyRing::SUBKEY,
+            key_ring_bytes,
+            None,
+            store::StoreMode::Unencrypted,
+        )
+        .await?
+        .require_written()?;
+        let member_keypair = ctx.keypair.clone();
+        store::with_record(&key, Some(&member_keypair), |key| async move {
+            store::store_with_mode(
                 &key,
                 member_feed_subkey(member_index),
                 feed_meta_bytes,
-                &conv_key,
-                Some(&ctx.keypair),
+                Some(&conv_key),
+                store::StoreMode::StructuredEncrypted,
             )
-            .await?;
-            Ok(())
+            .await?
+            .require_written()
         })
         .await?;
         Ok(None)

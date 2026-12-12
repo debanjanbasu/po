@@ -9,11 +9,11 @@
 // so outputs are checked in and injected per platform:
 //   - web:     assets/favicon.ico + assets/logo.svg (document::Link)
 //   - iOS:     assets/icons/ios/*.png copied into the .app by
-//              scripts/fix-bundle-case.sh; CFBundleIcons in native/apple/Info.ios.plist
-//   - macOS:   assets/icons/icon.icns copied by scripts/fix-bundle-case.sh;
+//              scripts/inject-icons.sh; CFBundleIcons in native/apple/Info.ios.plist
+//   - macOS:   assets/icons/icon.icns copied by scripts/inject-icons.sh;
 //              CFBundleIconFile in native/apple/Info.macos.plist
 //   - Android: assets/icons/android/ vector drawables copied over the
-//              generated Gradle res/ (see README)
+//              generated Gradle res/ by scripts/inject-icons.sh
 //
 // Requires: node, ImageMagick (magick), iconutil (macOS, for .icns).
 // Usage: node scripts/gen-icons.ts

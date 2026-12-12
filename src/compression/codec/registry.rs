@@ -7,7 +7,6 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use bytes::Bytes;
 use dioxus::logger::tracing::warn;
 use tokio::sync::{Mutex as TokioMutex, OnceCell};
 use zstd::zstd_safe::get_dict_id_from_dict;

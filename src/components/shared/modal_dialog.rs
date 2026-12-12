@@ -182,3 +182,91 @@ pub fn ModalDialog(
         }
     }
 }
+
+/// The confirm/cancel action row every ask-before-acting dialog repeats:
+/// a message body (`children`), an autofocused Cancel that closes the
+/// dialog and reports through `on_close`, an optional secondary action
+/// (the import merge/replace choice), and the confirm button.
+///
+/// Confirm closes the dialog first unless `close_on_confirm` is false
+/// (dialogs that stay open while work runs and shows its result inside).
+/// Escape/backdrop dismissal goes through `ModalDialog`'s `on_close`, same
+/// as Cancel. `confirm_id`/`cancel_id`/`secondary_id` exist for the
+/// end-to-end harness's stable selectors.
+#[component]
+pub fn ConfirmModal(
+    dialog_id: String,
+    title: &'static str,
+    on_close: EventHandler<()>,
+    on_confirm: EventHandler<()>,
+    confirm_label: &'static str,
+    #[props(default = "")] title_class: &'static str,
+    #[props(default = "btn-primary")] confirm_class: &'static str,
+    #[props(default = None)] confirm_id: Option<&'static str>,
+    #[props(default = false)] confirm_disabled: bool,
+    #[props(default = None)] secondary_label: Option<&'static str>,
+    #[props(default = "btn-warning")] secondary_class: &'static str,
+    #[props(default = None)] secondary_id: Option<&'static str>,
+    #[props(default = None)] on_secondary: Option<EventHandler<()>>,
+    #[props(default = true)] show_cancel: bool,
+    #[props(default = "Cancel")] cancel_label: &'static str,
+    #[props(default = None)] cancel_id: Option<&'static str>,
+    #[props(default = false)] cancel_disabled: bool,
+    #[props(default = false)] close_disabled: bool,
+    #[props(default = true)] close_on_confirm: bool,
+    children: Element,
+) -> Element {
+    let cancel_dialog_id = dialog_id.clone();
+    let confirm_dialog_id = dialog_id.clone();
+    rsx! {
+        ModalDialog {
+            dialog_id,
+            title,
+            title_class,
+            close_disabled,
+            on_close,
+            {children}
+            div { class: "modal-action flex gap-2",
+                if show_cancel {
+                    button {
+                        class: "btn btn-sm",
+                        id: cancel_id,
+                        disabled: cancel_disabled,
+                        autofocus: true,
+                        onclick: move |_| {
+                            close_modal_dialog(&cancel_dialog_id);
+                            on_close.call(());
+                        },
+                        "{cancel_label}"
+                    }
+                }
+                if let Some(secondary_label) = secondary_label {
+                    button {
+                        class: "btn btn-sm {secondary_class}",
+                        id: secondary_id,
+                        disabled: confirm_disabled,
+                        onclick: move |_| {
+                            if let Some(handler) = on_secondary {
+                                handler.call(());
+                            }
+                        },
+                        "{secondary_label}"
+                    }
+                }
+                button {
+                    r#type: "button",
+                    class: "btn btn-sm {confirm_class}",
+                    id: confirm_id,
+                    disabled: confirm_disabled,
+                    onclick: move |_| {
+                        if close_on_confirm {
+                            close_modal_dialog(&confirm_dialog_id);
+                        }
+                        on_confirm.call(());
+                    },
+                    "{confirm_label}"
+                }
+            }
+        }
+    }
+}

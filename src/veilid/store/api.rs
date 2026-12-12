@@ -2,7 +2,6 @@
 //! encoding layer and record lifecycle.
 
 use anyhow::{Context, Error as AnyhowError, Result};
-use bytes::Bytes;
 use dioxus::logger::tracing::debug;
 use thiserror::Error;
 use veilid_core::{

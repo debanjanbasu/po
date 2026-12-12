@@ -38,7 +38,7 @@ pub async fn handle_dht_change(key: Arc<str>, change: Box<VeilidValueChange>) {
         return;
     }
 
-    if let Some(feature) = user::child_watch::feature_for_key(&key) {
+    if let Some(feature) = user::watch_manager::feature_for_key(&key) {
         handle_child_change(feature, &change).await;
         return;
     }
@@ -48,7 +48,7 @@ pub async fn handle_dht_change(key: Arc<str>, change: Box<VeilidValueChange>) {
         .authenticated_user()
         .is_some_and(|user| !user.dht_key().is_empty() && user.dht_key() == key.as_ref());
     if is_own_identity {
-        Box::pin(handle_identity_change(change, &key)).await;
+        Box::pin(handle_identity_change(change)).await;
     }
 }
 
@@ -56,20 +56,24 @@ pub async fn handle_dht_change(key: Arc<str>, change: Box<VeilidValueChange>) {
 /// (`count == 0`) and pulls just that feature's model from the network.
 async fn handle_child_change(feature: &'static str, change: &VeilidValueChange) {
     if change.count == 0 {
-        user::child_watch::sync().await;
+        user::watch_manager::sync_children().await;
     }
     pull_child_for_feature(feature).await;
 }
 
 /// Routes an identity-record `ValueChange` by changed subkey so a pairing
 /// beacon or route update never triggers a full identity resync.
-async fn handle_identity_change(change: Box<VeilidValueChange>, change_key: &str) {
+async fn handle_identity_change(change: Box<VeilidValueChange>) {
     // `count == 0` signals the watch died (expired or cancelled upstream):
     // re-arm it. With an empty subkey set it is a pure death notice — the
     // record may have changed while unwatched, so pull everything. A final
     // real change can ride along with `count == 0`; dispatch it normally.
     if change.count == 0 {
-        user::identity_watch::reestablish().await;
+        crate::nonfatal!(
+            "user.watcher.dispatch",
+            "Failed to re-arm identity watch",
+            user::watch_manager::start_identity().await
+        );
         if change.subkeys.is_empty() {
             Box::pin(resync_identity()).await;
             return;
@@ -94,12 +98,6 @@ async fn handle_identity_change(change: Box<VeilidValueChange>, change_key: &str
         user::pairing_beacon::handle_watch_change(change.key.clone(), raw).await;
     }
 
-    // Routes: another of this account's devices republished its private
-    // route. Evict any cached imported route for this identity so the next
-    // signal send re-imports the fresh blob instead of riding the TTL.
-    if change.subkeys.contains(layout::SUBKEY_ROUTES) {
-        evict_routes_for_identity(change_key).await;
-    }
 
     let core_changed = [
         layout::SUBKEY_PROFILE,

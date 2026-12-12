@@ -241,85 +241,30 @@ For true modal UI, prefer the shared `src/components/shared/modal_dialog.rs` she
 
 ---
 
-## Window chrome (no system borders anywhere)
+## Window chrome (native decorations on desktop)
 
-The app is **distraction-free by default** and looks the same on every
-platform: it draws its own chrome and the system's is hidden. On a phone that
-means the system bars are gone with the app drawing edge to edge; on a desktop
-the window is borderless — no title bar, no frame, no traffic lights — and the
-page draws the band that replaces them.
+The app is **distraction-free by default** on phones, where the system bars
+are hidden and the page draws edge to edge. On desktop the opposite split
+applies: the window keeps its native decorations — title bar/frame, traffic
+lights or caption buttons, edge resizing, double-click-to-maximize — and the
+page draws no window furniture of its own. There is no reserved chrome band
+and no `data-window-*` marker for CSS to read: the floating activity strip
+(`ActivityBar`) sits in the top-right corner the same way on every platform,
+and `.top-strip-padding` reserves only the strip itself.
 
 | Platform | What is hidden, and how | Where |
 |---|---|---|
 | iOS | Status bar: `UIStatusBarHidden` + `UIViewControllerBasedStatusBarAppearance=false`, the app-level pair iOS honours under the scene lifecycle. Home indicator: `prefersHomeIndicatorAutoHidden` on the window tao builds | `native/apple/Info.ios.plist`, `src/platform/window.rs::ios_window` |
 | Android | Both system bars (`WindowInsets.Type.systemBars()`), re-applied on every window focus, with `BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE` so they stay reachable by an edge swipe | `native/android/MainActivity.kt::applyDistractionFreeChrome` |
-| macOS | Title hidden, title bar transparent, content view full size, traffic lights hidden. The style mask stays, which is what keeps the app menu (⌘Q/⌘W, cut/copy/paste) and the window's own edge resizing | `src/platform/window.rs::desktop_config` |
-| Windows / Linux | `decorations(false)`. Windows keeps `WS_SIZEBOX` and tao answers `WM_NCHITTEST`, so the invisible frame still resizes; Linux has nothing left, so the page fills that gap | `src/platform/window.rs::desktop_config` |
+| macOS | Nothing hidden: native title bar, traffic lights, app menu (⌘Q/⌘W, cut/copy/paste) and edge resizing all stay | `src/platform/window.rs::desktop_config` |
+| Windows / Linux | Decorations stay on (the platform default): the OS frame, caption buttons and edge resizing are the window's own — no page-drawn band, drag strip, or resize edges | `src/platform/window.rs::desktop_config` |
 | Web | The browser owns its chrome; a tab cannot hide it. Only an installed PWA could, via the manifest's `display` mode — a distribution decision, not a CSS one | — |
 
-### The desktop band belongs to the window
-
-`WindowChrome` (`src/components/overlays/window_chrome.rs`) draws what a frame
-used to: a strip across the top that moves the window and maximizes it on a
-double click, the window's own buttons, and — on Linux — the resize edges.
-
-The band reads left to right: **the window's own buttons first** (close,
-minimize, maximize, full screen), then the drag strip in the middle, then **the
-app's status at the right**. The buttons are at the left because they belong
-to the window, not to the app: they are the same four in the same place on
-every desktop, so the window does not move when the app crosses platforms.
-
-The status at the band's right end is the same `StatusControls` component the
-floating strip carries elsewhere (`src/components/overlays/activity_bar.rs`),
-so on a desktop the top-right corner belongs to the window's furniture instead
-of floating over the page, and the band and the strip can never disagree about
-what the status says. `DESKTOP_BAND` (`window_chrome.rs`) is the one place
-that decides which of the two homes the controls are in.
-
-Its geometry is `overrides.css`'s (`.window-chrome-host`,
-`.window-chrome-band`, `.window-caption-button`, `.window-resize-edge`), and
-the shell marks those builds with `data-window-chrome="desktop"` (`WINDOW_CHROME`
-in `src/app/shell.rs`). Four rules hang off that attribute, because the band
-belongs to the window rather than to a page: the activity bar, the space pages
-reserve for it (`.top-strip-padding`), full-screen pages' own top inset and
-the landscape rail all move down by `--window-chrome-height`. Change the band's
-height there and they follow.
-
-Two platform differences are real and the code says so where it matters:
-
-- macOS cannot have its window dragged from the page: tao's `drag_window`
-  performs the drag with the event AppKit is dispatching *now*, and a page
-  press reaches Rust after that. The strip tracks the pointer across an
-  overlay and moves the window itself (`DragOverlay`), while Windows and Linux
-  hand the drag to the platform (`WM_NCLBUTTONDOWN` and `begin_move_drag`) —
-  including Wayland, where tao leaves GTK's client-side decorations on so a
-  borderless window can still be moved and resized.
-- Windows and macOS still hit-test their own frame edges; Linux does not, so
-  the page draws four-pixel edges that ask the window manager for the resize on
-  the press itself, the way a compositor expects.
-
-### Full screen gives the page the whole window
-
-The band's full-screen button puts the window into tao's borderless full
-screen; F11 does the same on Windows and Linux (macOS keeps its own
-Ctrl+Cmd+F, which the system handles for any window). The band then folds up
-out of the window and the page takes back the room it held.
-
-Two things make the fold usable rather than a trap:
-
-- **The way back is a pointer move.** The window chrome watches the pointer's
-  position and brings the band back when it reaches the top edge
-  (`REVEAL_ZONE_PX`). The band is hidden with `visibility`, not `display`, so
-  it keeps its place in the layout and the pointer can cross into it once it
-  is up — the band does not fold away under the pointer mid-move.
-- **The status is never unreachable.** While the band is folded, the floating
-  strip carries the status controls again, so the app's status moves to the
-  strip rather than disappearing with the band. The two homes are exclusive —
-  the status is never in both places at once.
-
-The window owns the full-screen state; `WINDOW_FULLSCREEN` carries it to the
-page, and the shell stamps `data-window-fullscreen` on the root element for
-`overrides.css` to read.
+Full screen is likewise the OS's: F11 / tao borderless fullscreen on Windows
+and Linux, Ctrl+Cmd+F on macOS (which the system handles for any window),
+with no page-level fold/reveal logic. The status controls live in the
+floating strip at all times, so they are reachable identically in and out of
+full screen.
 
 ### Phones that change shape
 
@@ -343,19 +288,14 @@ meta carries `viewport-fit=cover` (`src/app/shell.rs`) — see below.
 ## Floating Top Strip
 
 `ActivityBar` is a fixed, non-modal overlay pinned to the top-right of every
-route, so the top strip belongs to it — on desktop the band *above* that strip
-belongs to the window's own chrome instead, which is why the bar starts below
-`--window-chrome-height` there. The reserved space is owned by the
-`.top-strip-padding` rule in `overrides.css`; `NavLayout` applies it to the
-page scroll container, which keeps page headers and any other top-right control
-clear of the bar without each page inventing its own offset. If the bar's
-control row changes height, change the rule, not the pages.
+route, on desktop and mobile alike (see Window chrome above: desktop windows
+keep their native decorations and reserve no band for page-drawn chrome).
+The reserved space is owned by the `.top-strip-padding` rule in
+`overrides.css`; `NavLayout` applies it to the page scroll container, which
+keeps page headers and any other top-right control clear of the bar without
+each page inventing its own offset. If the bar's control row changes height,
+change the rule, not the pages.
 
-On desktop the strip carries only the banner: the status controls live in the
-window band instead (see above), so the app's status is part of the window's
-furniture rather than floating over the page. The strip takes the controls
-back only in full screen, where the band is folded away. `DESKTOP_BAND` and
-`WINDOW_FULLSCREEN` decide that, in `window_chrome.rs`.
 
 Full-screen `CenteredPage` routes (auth, PIN gate) sit outside `NavLayout` and
 keep their own top inset; their content is centered, so the strip stays empty.

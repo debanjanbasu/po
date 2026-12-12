@@ -3,7 +3,6 @@ use super::{
     auth::encrypt_keypair,
     password_rotation::{enqueue_pending_rotation, prepare_rotation, retry_rotation_enqueue},
     require_user,
-    session_crypto::set_session_crypto,
     store,
 };
 use crate::{
@@ -96,7 +95,6 @@ pub async fn change_password(
     .await?;
 
     if UserCtx::try_current().is_some_and(|active| active.account_id == ctx.account_id) {
-        set_session_crypto(&ctx.username, keypair, new_secret.clone());
         mutate_authenticated_user(|active| {
             if active.account_id() == ctx.account_id.as_ref() {
                 active.encrypted_keypair = user.encrypted_keypair.clone();

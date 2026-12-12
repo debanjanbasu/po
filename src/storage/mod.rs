@@ -4,6 +4,7 @@ pub mod account_table;
 pub mod automerge;
 pub mod background_errors;
 pub mod backup;
+pub mod backup_restore;
 pub mod schema_version;
 pub mod snapshots;
 pub mod store_trait;

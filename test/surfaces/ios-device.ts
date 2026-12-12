@@ -209,7 +209,7 @@ async function resolveApp(ctx: { note(m: string): void }): Promise<string> {
     artifact: join(app, 'po'),
     what: 'iOS device build',
     note: ctx.note.bind(ctx),
-    hint: 'aarch64-apple-ios triple and scripts/fix-bundle-case.sh',
+    hint: 'aarch64-apple-ios triple and scripts/inject-icons.sh',
     build: async () => {
       // No `--device`: dx treats that as "codesign now", and it can only find an
       // Xcode-managed Apple Development identity — which this repo deliberately
@@ -226,12 +226,12 @@ async function resolveApp(ctx: { note(m: string): void }): Promise<string> {
       // only injects the iOS launcher icons the plist declares, since dx's
       // `dx build` has no icon pipeline (`[bundle].icon` only affects
       // `dx bundle`).
-      const fix = await exec(join(process.cwd(), 'scripts', 'fix-bundle-case.sh'), [base], {
+      const inject = await exec(join(process.cwd(), 'scripts', 'inject-icons.sh'), [base], {
         cwd: process.cwd(),
         timeoutMs: 120_000,
         allowFail: true,
       });
-      if (fix.code !== 0) throw new Error(`fix-bundle-case.sh failed:\n${fix.stderr}`);
+      if (inject.code !== 0) throw new Error(`inject-icons.sh failed:\n${inject.stderr}`);
     },
   });
   return app;

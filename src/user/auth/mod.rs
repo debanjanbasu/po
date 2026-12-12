@@ -11,7 +11,6 @@ mod onboarding;
 mod remember;
 
 pub use keypair_crypto::verify_backup_keypair;
-pub(super) use keypair_crypto::{decrypt_keypair, decrypt_keypair_with_secret};
 pub use keypair_crypto::encrypt_keypair;
 pub use lifecycle::{admit_user, delete_current_account, log_out};
 pub(super) use login_signup::login_with_password;

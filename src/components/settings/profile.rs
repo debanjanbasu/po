@@ -4,7 +4,7 @@
 use crate::{
     components::{
         settings::shell::{SettingsCard, SettingsHeader, SettingsPage},
-        shared::{render_validated_date, use_form_field_manual},
+        shared::{apply_form_input, use_form_field_manual},
     },
     helpers::spawn,
     router::Route,
@@ -75,6 +75,8 @@ pub fn Profile() -> Element {
         }
     });
 
+    let dob_error = (dob.error)();
+
     rsx! {
         SettingsPage {
             SettingsHeader { icon: "icon-[line-md--account]", title: "Profile Information" }
@@ -94,11 +96,24 @@ pub fn Profile() -> Element {
                 li { class: "list-row",
                     fieldset { class: "fieldset list-col-grow", disabled: matches!(save_phase(), SavePhase::Saving),
                         legend { class: "fieldset-legend", "Date of Birth" }
-                        {render_validated_date(
-                            &dob,
-                            "Date of Birth",
-                            Some("Date of birth (must be at least 13 years old)"),
-                        )}
+                        div { class: "w-full",
+                            label {
+                                class: "input input-sm validator w-full",
+                                class: if dob_error.is_some() { "validator-error" },
+                                span { class: "label-text opacity-60", "Date of Birth" }
+                                input {
+                                    r#type: "date",
+                                    value: "{dob.value}",
+                                    required: true,
+                                    oninput: move |evt: FormEvent| apply_form_input(dob, evt.value(), |_| {}),
+                                }
+                            }
+                            if let Some(err) = dob_error {
+                                p { class: "validator-hint", "{err}" }
+                            } else {
+                                p { class: "validator-hint", "Date of birth (must be at least 13 years old)" }
+                            }
+                        }
                         if dob_conflict() {
                             p { class: "text-warning text-xs", role: "status", "Your date of birth changed on another device. Your unsaved edit is preserved; review it before saving." }
                         }

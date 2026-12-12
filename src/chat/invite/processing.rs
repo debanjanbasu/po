@@ -9,7 +9,7 @@ use crate::{
         contact::{ChatContact, ContactList},
         conversation::ConversationIndex,
         manager,
-        record::{self, hydrate_conversation_heads, spawn_archive_backfill},
+        record::{self, HydrationScope, hydrate_conversation, spawn_archive_backfill},
         session_flow::{activate_contact_for_conversation, upsert_conversation_entry},
         signal::{self, PeerSignal, SignalPayload},
     },
@@ -87,7 +87,8 @@ pub(super) async fn send_invite_ack_for_ctx(
     manifest_key: &RecordKey,
     target_key: &RecordKey,
 ) {
-    let Some(keypair) = ctx.keypair.as_ref() else {
+    let keypair_owned = ctx.keypair();
+    let Some(keypair) = keypair_owned.as_ref() else {
         return;
     };
     let Ok(sender_key) = parse_record_key(ctx.dht_key.as_ref()) else {

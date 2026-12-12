@@ -34,7 +34,6 @@ use crate::{
     config::{app::APP_ID, e2e},
     helpers::{async_utils::now_epoch_millis, spawn_blocking},
     sync::queue as sync_queue,
-    veilid::change_dispatcher,
 };
 
 use updates::{clear_update_ingress, install_update_ingress, update_callback};
@@ -120,7 +119,6 @@ pub async fn ensure_local_api() -> VeilidAPIResult<VeilidAPI> {
 
     let api = VEILID_API
         .get_or_try_init(|| async {
-            change_dispatcher::init();
             install_update_ingress();
 
             // `create_config` prunes stale sibling data dirs with sync `std::fs`

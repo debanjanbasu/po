@@ -4,7 +4,6 @@ use std::{collections::HashSet, sync::Arc};
 
 use anyhow::{Context, Error, Result, bail};
 use autosurgeon::Hydrate;
-use bytes::Bytes;
 use dioxus::logger::tracing::warn;
 use tokio::try_join;
 use veilid_core::{KeyPair, RecordKey, SharedSecret};
@@ -289,14 +288,87 @@ fn apply_head_hydration(
     (member_index, feed_metas)
 }
 
-pub async fn hydrate_conversation_heads(
+/// How much of a conversation [`hydrate_conversation`] pulls from DHT.
+///
+/// `HeadsOnly` stops after the member head pages (the caller spawns archive
+/// backfill itself, e.g. cold-open and invite-accept, so the conversation is
+/// usable while history loads). `Full` also loads and merges the archive
+/// chain inline (pairing bulk hydration and catch-up discovery).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HydrationScope {
+    HeadsOnly,
+    Full,
+}
+
+/// The single conversation-hydration entry point for every path: cold-open,
+/// invite-accept, pairing bulk hydration, catch-up discovery of indexed but
+/// locally-unknown conversations, and watcher re-discovery of a conversation
+/// whose local state has no key yet.
+///
+/// Heads are always persisted before any archive work, so watcher/signal
+/// paths can authenticate the conversation while archive loads are in flight.
+pub async fn hydrate_conversation(
+    ctx: &UserCtx,
+    manifest_key: &RecordKey,
+    manifest_key_str: &str,
+    scope: HydrationScope,
+    guard: SessionGuard,
+) -> Result<HeadHydration> {
+    let hydrated = hydrate_conversation_heads(manifest_key, manifest_key_str, ctx, guard).await?;
+    if scope == HydrationScope::HeadsOnly {
+        return Ok(hydrated);
+    }
+    if !guard.is_current() {
+        bail!("session changed during conversation hydration");
+    }
+    let archive_messages = load_archive_messages(
+        manifest_key_str,
+        &hydrated.conv.roster,
+        &hydrated.feed_metas,
+        &hydrated.conv.conv_secret(),
+        &guard,
+    )
+    .await?;
+    if !guard.is_current() {
+        bail!("session changed during conversation hydration");
+    }
+    let conv = if archive_messages.is_empty() {
+        hydrated.conv.clone()
+    } else {
+        merge_loaded_archive_messages(ctx, manifest_key_str, archive_messages, guard).await?;
+        storage::load_for_account(&ctx.account_id, manifest_key_str).await?
+    };
+    if let Some(last_msg) = conv.messages.last()
+        && let Err(error) = conversation::update_conversation_preview_for_account(
+            ctx,
+            manifest_key_str,
+            &last_msg.content,
+            last_msg.timestamp,
+            None,
+        )
+        .await
+    {
+        report_nonfatal(
+            "chat.record",
+            "Failed to update conversation preview after hydration",
+            error,
+        );
+    }
+    Ok(HeadHydration {
+        conv,
+        member_index: hydrated.member_index,
+        feed_metas: hydrated.feed_metas,
+    })
+}
+
+async fn hydrate_conversation_heads(
     manifest_key: &RecordKey,
     manifest_key_str: &str,
     ctx: &UserCtx,
     guard: session::SessionGuard,
 ) -> Result<HeadHydration> {
-    let keypair = ctx
-        .keypair
+    let keypair_owned = ctx.keypair();
+    let keypair = keypair_owned
         .as_ref()
         .context("No keypair for conversation hydration")?;
     let loaded = load_conversation_head_state(
@@ -341,63 +413,3 @@ pub async fn hydrate_conversation_heads(
     })
 }
 
-/// Pulls a single conversation's full state from DHT (key ring, manifest,
-/// roster, all member head pages) and saves it locally.
-///
-/// Persists hydrated head state before archive backfill so watcher/signal paths
-/// can authenticate the conversation while archive loads are still in flight.
-///
-/// Used during new-device pairing and lazy on-open recovery. Failures on
-/// individual conversations are non-fatal and logged.
-pub async fn hydrate_conversation(
-    manifest_key: RecordKey,
-    manifest_key_str: &str,
-    ctx: &UserCtx,
-    guard: SessionGuard,
-) -> Result<Arc<storage::LocalConversation>> {
-    let hydrated = hydrate_conversation_heads(&manifest_key, manifest_key_str, ctx, guard).await?;
-
-    if !guard.is_current() {
-        bail!("session changed during conversation hydration");
-    }
-
-    let archive_messages = load_archive_messages(
-        manifest_key_str,
-        &hydrated.conv.roster,
-        &hydrated.feed_metas,
-        &hydrated.conv.conv_secret(),
-        &guard,
-    )
-    .await?;
-
-    if !guard.is_current() {
-        bail!("session changed during conversation hydration");
-    }
-
-    let conv = if archive_messages.is_empty() {
-        hydrated.conv
-    } else {
-        merge_loaded_archive_messages(ctx, manifest_key_str, archive_messages, guard).await?;
-        // Cache hit: the merge just wrote through the store choke-point.
-        storage::load_for_account(&ctx.account_id, manifest_key_str).await?
-    };
-
-    if let Some(last_msg) = conv.messages.last()
-        && let Err(error) = conversation::update_conversation_preview_for_account(
-            ctx,
-            manifest_key_str,
-            &last_msg.content,
-            last_msg.timestamp,
-            None,
-        )
-        .await
-    {
-        report_nonfatal(
-            "chat.record",
-            "Failed to update conversation preview after hydration",
-            error,
-        );
-    }
-
-    Ok(conv)
-}

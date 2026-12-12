@@ -8,8 +8,8 @@ use dioxus::timers::sleep;
 
 use crate::{
     components::shared::{
-        CenteredPage, FeedbackKind, FormFeedback, ModalDialog, QrAcquireButtons, Spinner,
-        SpinnerSize, close_modal_dialog, use_modal_dialog_id, use_transient_message,
+        CenteredPage, ConfirmModal, FeedbackKind, FormFeedback, QrAcquireButtons, Spinner,
+        SpinnerSize, use_modal_dialog_id, use_transient_message,
     },
     config::ui::{SHARE_FEEDBACK_MS, SUCCESS_TOAST_MS as TOAST_AUTO_DISMISS_MS},
     helpers::{
@@ -55,10 +55,6 @@ fn use_totp_second_tick(enabled: Memo<bool>) -> Signal<u64> {
     tick
 }
 
-fn shared_period(tokens: &[TotpTokenData]) -> Option<u32> {
-    let period = tokens.first()?.period;
-    (period > 0 && tokens.iter().all(|token| token.period == period)).then_some(period)
-}
 
 /// TOTP management page.
 #[component]
@@ -261,7 +257,6 @@ fn AccountTotp() -> Element {
         move || matches!(token_load.read().as_ref(), Some(Ok(tokens)) if !tokens.is_empty()),
     );
     let tick = use_totp_second_tick(countdown_enabled);
-    let shared_window = use_memo(move || tick() / 30);
     let actions_disabled =
         use_memo(move || mutating() || loading() || load_error().is_some() || user_ctx().is_none());
 
@@ -285,7 +280,7 @@ fn AccountTotp() -> Element {
     // (`settings/account.rs`) instead of firing on first click.
     let remove_dialog_id = use_modal_dialog_id("totp-remove-dialog");
     let mut pending_remove: Signal<Option<(String, String)>> = use_signal(|| None);
-    let confirm_remove = move |key: String| {
+    let mut confirm_remove = move |key: String| {
         if *mutating.peek() || actions_disabled() {
             return;
         }
@@ -343,140 +338,60 @@ fn AccountTotp() -> Element {
                         }
                     }
                 } else {
-                    {
-                        let shared_period = shared_period(tokens.as_slice());
-                        rsx! {
-                            div { class: "space-y-4",
-                                TotpHeader {
-                                    shared_period,
-                                    tick,
-                                }
-                                div { class: "space-y-3",
-                                    {tokens.iter().enumerate().map(|(index, token)| {
-                                        let key = token.map_key();
-                                        let issuer = token.issuer.clone();
-                                        rsx! {
-                                            TokenCard {
-                                                key: "{key}",
-                                                index,
-                                                token: token.clone(),
-                                                tick,
-                                                shared_window,
-                                                show_timing: shared_period.is_none(),
-                                                mutation_pending: actions_disabled(),
-                                                on_remove: move |()| {
-                                                    if *mutating.peek() || actions_disabled() {
-                                                        return;
-                                                    }
-                                                    remove_error.set(None);
-                                                    pending_remove.set(Some((key.clone(), issuer.clone())));
-                                                },
+                    div { class: "space-y-4",
+                        h2 { "Your Tokens" }
+                        div { class: "space-y-3",
+                            {tokens.iter().enumerate().map(|(index, token)| {
+                                let key = token.map_key();
+                                let issuer = token.issuer.clone();
+                                rsx! {
+                                    TokenCard {
+                                        key: "{key}",
+                                        index,
+                                        token: token.clone(),
+                                        tick,
+                                        mutation_pending: actions_disabled(),
+                                        on_remove: move |()| {
+                                            if *mutating.peek() || actions_disabled() {
+                                                return;
                                             }
-                                        }
-                                    })}
+                                            remove_error.set(None);
+                                            pending_remove.set(Some((key.clone(), issuer.clone())));
+                                        },
+                                    }
                                 }
-                            }
+                            })}
                         }
                     }
                 }
             }
         }
 
-        if pending_remove().is_some() {
-            RemoveTokenConfirm {
+        if let Some((_, issuer)) = pending_remove() {
+            ConfirmModal {
                 dialog_id: remove_dialog_id,
-                pending: pending_remove,
-                mutating: mutating,
-                on_confirm: confirm_remove,
-            }
-        }
-    }
-}
-
-/// Ask/cancel dialog for token removal, mirroring the account-deletion modal in
-/// `settings/account.rs`. `pending` carries `(key, issuer)`; confirming takes
-/// the key out so a double-fire cannot remove twice.
-#[component]
-fn RemoveTokenConfirm(
-    dialog_id: String,
-    mut pending: Signal<Option<(String, String)>>,
-    mutating: Signal<bool>,
-    on_confirm: EventHandler<String>,
-) -> Element {
-    let Some((_, issuer)) = pending() else {
-        return rsx! {};
-    };
-    rsx! {
-        ModalDialog {
-            dialog_id: dialog_id.clone(),
-            title: "Remove token?",
-            title_class: "text-error",
-            on_close: move |()| pending.set(None),
-
-            p { class: "py-1",
-                "The {issuer} code will stop working on this device and this cannot be undone. "
-                "Any account that uses it for sign-in verification has to be set up again."
-            }
-            div { class: "modal-action flex gap-2",
-                button {
-                    class: "btn btn-sm",
-                    autofocus: true,
-                    onclick: {
-                        let dialog_id = dialog_id.clone();
-                        move |_| {
-                            close_modal_dialog(&dialog_id);
-                            pending.set(None);
-                        }
-                    },
-                    "Cancel"
-                }
-                button {
-                    r#type: "button",
-                    id: "totp-remove-confirm",
-                    class: "btn btn-sm btn-error",
-                    disabled: mutating(),
-                    onclick: move |_| {
-                        close_modal_dialog(&dialog_id);
-                        if let Some((key, _)) = pending.take() {
-                            on_confirm.call(key);
-                        }
-                    },
-                    "Remove token"
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn TotpHeader(shared_period: Option<u32>, tick: Signal<u64>) -> Element {
-    let remaining = shared_period.map(|period| {
-        let period_u64 = u64::from(period.max(1));
-        let remaining = period_u64 - (tick() % period_u64);
-        (period, remaining)
-    });
-    rsx! {
-        div { class: "flex items-center gap-3",
-            h2 { "Your Tokens" }
-            div { class: "flex-1" }
-            if let Some((_, remaining)) = remaining {
-                div { class: "flex items-center gap-2 opacity-60",
-                    div { class: "countdown",
-                        span { style: "--value:{remaining};" }
+                title: "Remove token?",
+                title_class: "text-error",
+                confirm_label: "Remove token",
+                confirm_class: "btn-error",
+                confirm_id: "totp-remove-confirm",
+                confirm_disabled: mutating(),
+                on_close: move |()| pending_remove.set(None),
+                on_confirm: move |()| {
+                    if let Some((key, _)) = pending_remove.take() {
+                        confirm_remove(key);
                     }
-                    span { "s" }
+                },
+                p { class: "py-1",
+                    "The {issuer} code will stop working on this device and this cannot be undone. "
+                    "Any account that uses it for sign-in verification has to be set up again."
                 }
-            }
-        }
-        if let Some((period, remaining)) = remaining {
-            progress {
-                class: "progress progress-secondary w-full",
-                value: "{remaining}",
-                max: "{period}",
             }
         }
     }
 }
+
+
 
 #[component]
 fn TokenCard(
@@ -484,8 +399,6 @@ fn TokenCard(
     index: usize,
     token: TotpTokenData,
     tick: Signal<u64>,
-    shared_window: Memo<u64>,
-    show_timing: bool,
     mutation_pending: bool,
     on_remove: EventHandler<()>,
 ) -> Element {
@@ -526,13 +439,13 @@ fn TokenCard(
                                     if *copying.peek() {
                                         return;
                                     }
+                                    let Some(code) = copy_code.clone() else {
+                                        return;
+                                    };
                                     copying.set(true);
                                     copy_error.set(None);
                                     copy_feedback_set.clear();
                                     let guard = SessionGuard::capture();
-                                    let Some(code) = code.peek().clone() else {
-                                        return;
-                                    };
                                     spawn(async move {
                                         let result = share::copy_to_clipboard(&code).await;
                                         guard.commit(|| {
@@ -580,7 +493,7 @@ fn TokenCard(
                             "Unable to generate a code for this token right now. Remove it and add it again."
                         }
                     }
-                    if show_timing {
+                    if code_value.is_some() && token.period > 0 {
                         TokenCountdown { period: token.period, tick }
                     }
                 }

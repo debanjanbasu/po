@@ -1,6 +1,5 @@
 //! Cap'n Proto pack/unpack helpers and enum-conversion macro using `recapn`
-//! with packed encoding. `src/bin/sample-generator.rs` includes this file
-//! via `#[path]` so samples train against runtime encoding.
+//! with packed encoding.
 
 use std::io::Cursor;
 

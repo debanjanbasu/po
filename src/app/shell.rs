@@ -41,20 +41,6 @@ use dioxus::desktop::{
 };
 use dioxus::prelude::*;
 
-/// Marks the builds whose window is borderless, so `overrides.css` can reserve
-/// the band the page's own chrome occupies. The value comes from
-/// `platform::window::BORDERLESS` (the single source of truth): `"desktop"`
-/// there, empty everywhere else.
-#[cfg(all(
-    feature = "desktop",
-    any(target_os = "macos", target_os = "windows", target_os = "linux")
-))]
-const WINDOW_CHROME: &str = crate::platform::window::BORDERLESS;
-#[cfg(not(all(
-    feature = "desktop",
-    any(target_os = "macos", target_os = "windows", target_os = "linux")
-)))]
-const WINDOW_CHROME: &str = "";
 
 /// Isolated component so `document::Style` is only created once and never
 /// receives "changed props" warnings when the parent `App` re-renders.
@@ -132,9 +118,6 @@ pub fn App() -> Element {
         Theme::System => None,
     });
 
-    // The window's full-screen state, as the root element's marker. Read
-    // through a memo so the shell re-renders when the window changes state.
-    let window_fullscreen = use_memo(move || *WINDOW_FULLSCREEN.read());
 
     // Startup initialization runs in the background while routing remains live.
     use_hook(move || {
@@ -222,7 +205,6 @@ pub fn App() -> Element {
         if !guard.is_current() {
             return;
         }
-        retry_failed_hydrations().await;
         // Unconditional: the queue has no network gate. If veilid can't reach
         // anyone yet, ops stay pending at zero cost and the attach edge
         // re-notifies when connectivity returns.
@@ -242,13 +224,6 @@ pub fn App() -> Element {
         div {
             class: "text-xs h-full bg-base-100 text-base-content",
             "data-theme": data_theme,
-            // Marks the borderless desktop window (`platform::window`): its
-            // chrome band is reserved by `overrides.css`, which is the only
-            // place that knows how tall it is. Empty off desktop.
-            "data-window-chrome": WINDOW_CHROME,
-            // Marks the full-screen window: the band folds away and the page
-            // takes back the room it held.
-            "data-window-fullscreen": if window_fullscreen() { "true" } else { "false" },
             ErrorBoundary {
                 handle_error: move |error: ErrorContext| rsx! {
                     ErrorToast { error }
@@ -257,7 +232,6 @@ pub fn App() -> Element {
             }
             ActivityBar {}
             ActivityModal {}
-            WindowChrome {}
         }
     }
 }

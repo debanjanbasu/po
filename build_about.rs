@@ -10,9 +10,6 @@ use std::{fmt::Write, fs, path::Path};
 #[derive(serde::Deserialize)]
 struct AboutJson {
     tagline: String,
-    #[serde(rename = "tech_badges")]
-    #[allow(dead_code)] // validated on parse; landing owns the display copy
-    tech_badges: Vec<String>,
     features: Vec<AboutFeatureJson>,
     links: AboutLinks,
 }
@@ -20,11 +17,7 @@ struct AboutJson {
 #[derive(serde::Deserialize)]
 struct AboutFeatureJson {
     icon: String,
-    #[allow(dead_code)]
-    title: String,
     short: String,
-    #[allow(dead_code)]
-    detail: String,
 }
 
 #[derive(serde::Deserialize)]

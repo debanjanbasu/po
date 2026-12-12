@@ -42,7 +42,7 @@ pub async fn dispatch(
     let id = if let Some(ctx) = lane_identity {
         ctx
     } else {
-        resolved = IdentityContext::for_user(&op.username).await?;
+        resolved = IdentityContext::for_user(&op.username)?;
         &resolved
     };
     ensure!(
@@ -135,9 +135,16 @@ async fn conv_record_create(op: &PendingOperation, id: &IdentityContext) -> Resu
         .find(|m| m.identity_key != my_dht_key);
     if let Some(member) = other {
         // The stored user carries no runtime crypto, but the invite signature
-        // needs the keypair the lane resolved.
-        let mut user_ctx = UserCtx::from_user(&id.user);
-        user_ctx.keypair = Some(id.keypair.clone());
+        // needs the keypair the lane resolved: fill the session holder (when
+        // it is this account) so `UserCtx::keypair()` live-reads find it.
+        let user_ctx = UserCtx::from_user(&id.user);
+        if id.user.runtime.keypair.is_none() {
+            crate::session::phase::mutate_authenticated_user(|u| {
+                if u.account_id() == id.user.account_id() && u.runtime.keypair.is_none() {
+                    u.runtime.keypair = Some(id.keypair.clone());
+                }
+            });
+        }
         session_flow::finalize_conversation_bootstrap(
             &user_ctx,
             &manifest_key_str,

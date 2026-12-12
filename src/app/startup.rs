@@ -16,7 +16,6 @@ use crate::{
         phase::{SESSION, SessionPhase, resolve_restore_to_anonymous},
     },
     storage::background_errors::{ErrorSeverity, clear_errors_for_domain, report_nonfatal},
-    sync::pending_ops,
     user::{self, admit_user},
     veilid::core::{attach_network, ensure_local_api},
 };
@@ -59,16 +58,11 @@ async fn run_local_init() -> Result<()> {
     device_id::device_label()
         .await
         .context("Ensure device label")?;
-    let ((), (), guest_theme) = try_join!(
+    let ((), guest_theme) = try_join!(
         async {
             codec::reload_from_tablestore()
                 .await
                 .context("Reload compression dictionaries from table store")
-        },
-        async {
-            pending_ops::init_indexes()
-                .await
-                .context("Initialize pending-op indexes")
         },
         async {
             user::load_guest_theme_opt()

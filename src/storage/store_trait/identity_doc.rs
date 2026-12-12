@@ -2,7 +2,7 @@
 //! app state): one automerge doc per subkey, kept in a shared table.
 
 use anyhow::Result;
-use bytes::Bytes;
+use veilid_core::bytes::Bytes;
 
 use crate::{
     helpers::async_utils::spawn_blocking,

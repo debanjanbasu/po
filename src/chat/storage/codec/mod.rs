@@ -2,7 +2,7 @@
 //! reuse cache, plus message-page part encoding for `TableDB` persistence.
 
 use anyhow::Result;
-use bytes::Bytes;
+use veilid_core::bytes::Bytes;
 
 use crate::{
     chat::{

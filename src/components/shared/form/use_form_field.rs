@@ -3,7 +3,7 @@
 
 use dioxus::prelude::*;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct FormFieldHandle {
     pub value: Signal<String>,
     pub error: Memo<Option<&'static str>>,

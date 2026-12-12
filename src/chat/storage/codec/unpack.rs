@@ -4,7 +4,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{Result, anyhow};
-use bytes::Bytes;
+use veilid_core::bytes::Bytes;
 
 use crate::{
     chat::{

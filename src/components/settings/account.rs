@@ -4,10 +4,11 @@ use crate::{
     components::{
         settings::shell::{SettingsCard, SettingsPage},
         shared::{
-            AsyncButton, FeedbackKind, FormFeedback, ModalDialog, ThemeSelector,
-            close_modal_dialog, use_modal_dialog_id,
+            AsyncButton, ConfirmModal, FeedbackKind, FormFeedback, ThemeSelector,
+            use_modal_dialog_id,
         },
     },
+    helpers::spawn,
     nonfatal,
     router::Route,
     session::epoch::SessionGuard,
@@ -216,81 +217,60 @@ pub fn Account() -> Element {
         }
 
         if delete_modal_open {
-            ModalDialog {
-                dialog_id: delete_dialog_id.clone(),
+            ConfirmModal {
+                dialog_id: delete_dialog_id,
                 title: "Delete your account?",
                 title_class: "text-error",
                 close_disabled: phase() == AccountPhase::Deleting,
+                confirm_label: "Delete permanently",
+                confirm_class: "btn-error",
+                confirm_id: "account-delete-confirm",
+                confirm_disabled: phase() == AccountPhase::Deleting,
+                cancel_id: "account-delete-cancel",
+                cancel_disabled: phase() == AccountPhase::Deleting,
                 on_close: move |()| phase.set(AccountPhase::Idle),
-
+                on_confirm: move |()| {
+                    let guard = SessionGuard::capture();
+                    spawn(async move {
+                        phase.set(AccountPhase::Deleting);
+                        let failed = delete_current_account().await.is_err();
+                        if failed && guard.is_current() {
+                            phase.set(AccountPhase::CleanupWarning);
+                        }
+                    });
+                },
                 p { class: "py-1",
                     "All local data will be permanently erased. "
                     "Your identity on the network will remain but you will lose access to it from this device."
                 }
-                div { class: "modal-action flex gap-2",
-                    button {
-                        class: "btn btn-sm",
-                        id: "account-delete-cancel",
-                        disabled: phase() == AccountPhase::Deleting,
-                        autofocus: true,
-                        onclick: {
-                            let dialog_id = delete_dialog_id.clone();
-                            move |_| {
-                                close_modal_dialog(&dialog_id);
-                                phase.set(AccountPhase::Idle);
-                            }
-                        },
-                        "Cancel"
-                    }
-                    button {
-                        r#type: "button",
-                        class: "btn btn-sm btn-error",
-                        id: "account-delete-confirm",
-                        disabled: phase() == AccountPhase::Deleting,
-                        onclick: move |_| {
-                            let dialog_id = delete_dialog_id.clone();
-                            async move {
-                                let guard = SessionGuard::capture();
-                                close_modal_dialog(&dialog_id);
-                                phase.set(AccountPhase::Deleting);
-                                let failed = delete_current_account().await.is_err();
-                                if failed && guard.is_current() {
-                                    phase.set(AccountPhase::CleanupWarning);
-                                }
-                            }
-                        },
-                        "Delete permanently"
-                    }
-                }
             }
         }
         if cleanup_warning {
-            ModalDialog {
+            ConfirmModal {
                 dialog_id: cleanup_dialog_id,
                 title: "Local cleanup incomplete",
                 title_class: "text-warning",
                 close_disabled: true,
+                show_cancel: false,
+                close_on_confirm: false,
+                confirm_label: "Continue",
+                confirm_class: "btn-warning",
                 on_close: move |()| {},
-
+                on_confirm: move |()| {
+                    let guard = SessionGuard::capture();
+                    spawn(async move {
+                        phase.set(AccountPhase::Idle);
+                        if guard.is_current() {
+                            nonfatal!(
+                                "settings.account",
+                                "Failed to log out after account deletion",
+                                log_out().await
+                            );
+                        }
+                    });
+                },
                 p { class: "py-1",
                     "Some local data could not be removed; it will be retried automatically."
-                }
-                div { class: "modal-action",
-                    button {
-                        class: "btn btn-sm btn-warning",
-                        onclick: move |_| async move {
-                            let guard = SessionGuard::capture();
-                            phase.set(AccountPhase::Idle);
-                            if guard.is_current() {
-                                nonfatal!(
-                                    "settings.account",
-                                    "Failed to log out after account deletion",
-                                    log_out().await
-                                );
-                            }
-                        },
-                        "Continue"
-                    }
                 }
             }
         }

@@ -112,7 +112,6 @@ async fn execute_lane(ops: Vec<PendingOperation>) {
                 Some(lock_identity_sync(&op.identity_key).await)
             };
             lane_identity = IdentityContext::for_user(&op.username)
-                .await
                 .ok()
                 .filter(|identity| identity.user.account_id() == op.identity_key.as_ref());
         }
@@ -140,9 +139,9 @@ async fn execute_lane(ops: Vec<PendingOperation>) {
 // ── Drain loop & worker ──────────────────────────────────────────────────────
 
 /// Harness seam: a drain cycle finished and no ready op is left, so the
-/// queue is genuinely drained. Counts are the authoritative in-memory index
-/// counts — every pending row (including future-scheduled retries) and every
-/// dead-letter row.
+/// queue is genuinely drained. Counts come from a fresh load of both
+/// queue columns — every pending row (including future-scheduled retries)
+/// and every dead-letter row.
 async fn report_drain_completed() {
     if !config::e2e::enabled() {
         return;
@@ -265,11 +264,11 @@ impl SyncQueue {
         let ready = self.load_prioritized_ready_ops().await;
         self.process_ready_ops(ready).await;
 
-        // Re-read authoritative queue counts: completed ops are removed from the
-        // indexes without refreshing SYNC_STATUS, so without this the guard's
-        // `mark_sync_processing_finished()` would recompute from a stale
-        // in-memory pending count and leave the phase stuck on `Processing`
-        // (spinner + badge showing ghost items) until the next queue event.
+        // Re-read authoritative queue counts: completed ops are removed from
+        // TableDB without refreshing SYNC_STATUS, so without this the guard's
+        // `mark_sync_processing_finished()` would recompute from stale counts
+        // and leave the phase stuck on `Processing` (spinner + badge showing
+        // ghost items) until the next queue event.
         refresh_sync_status().await;
         // Guard drops here, auto-resets is_processing
         report_drain_completed().await;

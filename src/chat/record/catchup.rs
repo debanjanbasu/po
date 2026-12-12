@@ -41,7 +41,7 @@ use crate::{
     veilid::{core::parse_record_key, store},
 };
 
-use super::{full_conversation_subkeys, hydrate_conversation, store_failed_hydrations};
+use super::{HydrationScope, full_conversation_subkeys, hydrate_conversation};
 
 /// Arms watches for every indexed conversation, hydrates any the local store
 /// doesn't know yet, then sweeps known ones for missed writes.
@@ -289,17 +289,18 @@ fn desired_watch_keys(index: &ConversationIndex) -> Vec<String> {
 
 /// Cold-hydrates conversations present in the index but absent (or key-less)
 /// in the local store — e.g. created on another device while this one was
-/// offline. Runs with unbounded concurrency; failures are non-fatal and
-/// retried by the failed-hydrations path.
+/// offline. Runs with unbounded concurrency; failures are non-fatal: the
+/// conversation stays locally unknown, so the next login/reconcile sweep
+/// re-discovers it here, and any live `ValueChange` for its record
+/// re-discovers it through the watcher instead.
 async fn hydrate_unknown(ctx: &UserCtx, guard: &session::SessionGuard, keys: Vec<String>) {
     if keys.is_empty() {
         return;
     }
-    let failed = Mutex::new(Vec::new());
+
     let session_guard = *guard;
     // Unbounded: every unknown key is cold-hydrated at once.
     concurrency::map_concurrent(keys, {
-        let failed = &failed;
         let ctx = &ctx;
         async |key: String| {
             if !session_guard.is_current() {
@@ -308,30 +309,24 @@ async fn hydrate_unknown(ctx: &UserCtx, guard: &session::SessionGuard, keys: Vec
             let Ok(manifest_key) = parse_record_key(&key) else {
                 return;
             };
-            if let Err(e) = hydrate_conversation(manifest_key, &key, ctx, session_guard).await {
+            if let Err(e) = hydrate_conversation(
+                ctx,
+                &manifest_key,
+                &key,
+                HydrationScope::Full,
+                session_guard,
+            )
+            .await
+            {
                 report_nonfatal(
                     "chat.catchup",
                     "Failed to hydrate conversation discovered in index",
                     format!("{key}: {e:#}"),
                 );
-                recover_poison(failed.lock()).push(key);
             }
         }
     })
     .await;
-    if !session_guard.is_current() {
-        return;
-    }
-    let failed = recover_poison(failed.into_inner());
-    if !failed.is_empty()
-        && let Err(e) = store_failed_hydrations(ctx, session_guard, &failed).await
-    {
-        report_nonfatal(
-            "chat.catchup",
-            "Failed to persist index-discovered hydration failures",
-            e,
-        );
-    }
 }
 
 /// Inspects one conversation for subkeys newer on the network than the local

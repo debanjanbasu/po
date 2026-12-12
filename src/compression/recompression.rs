@@ -11,7 +11,6 @@
 //! ([`SCANNED_DICTIONARY_KEY`]).
 
 use anyhow::{Error, Result};
-use bytes::Bytes;
 use std::collections::HashSet;
 use std::sync::{
     Arc,
@@ -33,7 +32,7 @@ use crate::{
         upgrade_status::{UpgradeStatusToken, increment_upgrade_progress, set_upgrade_status},
     },
     sync::pending_ops::{PENDING_OPS_COLS, PENDING_OPS_TABLE},
-    user::store::{CLEANUP_TABLE, USER_TABLE, USER_TABLE_COLS},
+    user::store::{USER_TABLE, USER_TABLE_COLS},
     veilid::table_store::{self, Table},
 };
 
@@ -57,7 +56,6 @@ const SCANNED_DICTIONARY_KEY: &[u8] = b"scanned_dictionary";
 const SESSION_TABLE: &str = "po_session";
 const SNAPSHOTS_TABLE: &str = "po_snapshots";
 const PENDING_INVITE_TABLE: &str = "po_pending_invites";
-const FAILED_HYDRATION_TABLE: &str = "po_failed_hydrations";
 
 #[derive(Clone, Copy)]
 struct TableSpec {
@@ -65,7 +63,7 @@ struct TableSpec {
     columns: u32,
 }
 
-const STRUCTURED_TABLES: [TableSpec; 14] = [
+const STRUCTURED_TABLES: [TableSpec; 12] = [
     TableSpec {
         name: IDENTITY_DOC_TABLE,
         columns: 1,
@@ -99,10 +97,6 @@ const STRUCTURED_TABLES: [TableSpec; 14] = [
         columns: 1,
     },
     TableSpec {
-        name: FAILED_HYDRATION_TABLE,
-        columns: 1,
-    },
-    TableSpec {
         name: AppState::TABLE_NAME,
         columns: DUAL_FORMAT_TABLE_COLS,
     },
@@ -117,14 +111,6 @@ const STRUCTURED_TABLES: [TableSpec; 14] = [
     TableSpec {
         name: ConversationIndex::TABLE_NAME,
         columns: DUAL_FORMAT_TABLE_COLS,
-    },
-    // Owned by `user::store::cleanup`, which stores through the compressed
-    // `Table` API like every other structured row, so its rows carry dictionary
-    // frames too. Named by constant, not literal, so a rename cannot silently
-    // drop it from this scan and leave rows outliving their dictionary blob.
-    TableSpec {
-        name: CLEANUP_TABLE,
-        columns: 1,
     },
 ];
 
@@ -349,7 +335,7 @@ async fn collect_old_rows_in_table(
     // Unbounded scan: each row is read, classified and dropped in its own
     // task, so the resident cost stays one row per in-flight task instead of
     // a permit-pool wave. The scan already yields per row on wasm.
-    let results = concurrency::map_concurrent(all_keys, |(col, key): (u32, bytes::Bytes)| {
+    let results = concurrency::map_concurrent(all_keys, |(col, key): (u32, Bytes)| {
         let db = Arc::clone(&db);
         async move {
             // The raw bytes are read, classified, and dropped here — only
@@ -405,7 +391,7 @@ async fn migrate_table(
     // Unbounded over rows: each row re-reads under its own lock and CASes, so
     // there is no shared contention to throttle — the fan-out just stops
     // paying a permit wave per batch of rows.
-    let results = concurrency::map_concurrent(stale_rows, |(col, key): (u32, bytes::Bytes)| {
+    let results = concurrency::map_concurrent(stale_rows, |(col, key): (u32, Bytes)| {
         let handle = handle.clone();
         async move {
             // Web decompresses and recompresses this row inline on the one

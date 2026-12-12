@@ -1,8 +1,11 @@
 //! Core queue-row flow: squash-aware enqueue under dedup locks, completion
 //! markers, and pending-to-dead-letter transitions.
+//!
+//! Every sibling lookup is an in-memory filter over `load_all_rows` taken
+//! under the dedup lock; the write itself is one atomic batch.
 
 use anyhow::{Result, anyhow};
-use bytes::Bytes;
+use veilid_core::bytes::Bytes;
 
 use crate::{
     config,
@@ -15,10 +18,9 @@ use crate::{
 };
 
 use super::{
-    COL_DEAD_LETTER, COL_PENDING, dedup_key_for, delete_both_rows, indexes, list_dead_letter,
-    list_pending, load_op_opt, lock_related_dedup_keys, owns_queue_row_locked,
-    persist_completion_marker, related_dead_letters, store_op, store_op_replacing,
-    with_indexes_mut,
+    COL_DEAD_LETTER, COL_PENDING, dedup_key_for, delete_both_rows, list_dead_letter, list_pending,
+    load_all_rows, load_op_opt, lock_related_dedup_keys, next_sequence_number,
+    persist_completion_marker, store_op, store_op_replacing,
 };
 
 /// Rows superseded by one operation, in both queue lanes.
@@ -49,13 +51,47 @@ pub(super) fn merged_feed_payload<'a>(
     Ok(PendingOperation::conv_feed_payload(message_ids))
 }
 
+/// Whether `op` still owns its stored pending row (same id + sequence).
+async fn owns_stored_pending(op: &PendingOperation) -> Result<bool> {
+    Ok(load_op_opt(COL_PENDING, op.id)
+        .await?
+        .is_some_and(|stored| stored.sequence_number == op.sequence_number))
+}
+
 pub async fn enqueue(mut op: PendingOperation) -> Result<()> {
     let _guards = lock_related_dedup_keys(&op, None).await;
-    let existing = indexes()
-        .read()
-        .await
-        .pending_id_for_dedup(&dedup_key_for(&op));
-    let dead_letters = related_dead_letters(&op).await?;
+    let (pending, dead_letter) = load_all_rows().await?;
+
+    // An op minted before the first load seeded the counters can carry an
+    // id/sequence a persisted row already owns. Remint both (the dedup key
+    // deliberately excludes id/sequence, so the locks above still cover the
+    // fresh identity). A re-enqueue of an already-stored row matches itself
+    // and is left alone.
+    let stale_mint = pending.iter().chain(&dead_letter).any(|row| {
+        (row.id == op.id && row.sequence_number != op.sequence_number)
+            || (row.sequence_number == op.sequence_number && row.id != op.id)
+    });
+    if stale_mint {
+        let fresh = PendingOperation::new(
+            &op.username,
+            op.op_type,
+            op.payload.clone(),
+            next_sequence_number(),
+        );
+        op.id = fresh.id;
+        op.sequence_number = fresh.sequence_number;
+    }
+
+    let key = dedup_key_for(&op);
+    let existing: Vec<&PendingOperation> = pending
+        .iter()
+        .filter(|row| dedup_key_for(row) == key)
+        .collect();
+    let dead_siblings: Vec<&PendingOperation> = dead_letter
+        .iter()
+        .filter(|row| dedup_key_for(row) == key)
+        .collect();
+
     if op.op_type == OpType::ConvFeedSync {
         // Only a feed squash needs the incumbent row's message ids.
         let existing_op = if let Some(id) = existing {
@@ -69,13 +105,12 @@ pub async fn enqueue(mut op: PendingOperation) -> Result<()> {
 
     let removed = removed_queue_rows(
         existing
+            .iter()
+            .map(|old| old.id)
             .filter(|old_id| *old_id != op.id)
-            .into_iter()
-            .chain(dead_letters.iter().map(|old_op| old_op.id)),
+            .chain(dead_siblings.iter().map(|old| old.id)),
     );
     store_op_replacing(COL_PENDING, &op, &removed).await?;
-
-    with_indexes_mut(|idx| idx.replace_pending(&op, &removed)).await;
     refresh_sync_status().await;
 
     for &(column, id) in &removed {
@@ -87,9 +122,10 @@ pub async fn enqueue(mut op: PendingOperation) -> Result<()> {
     Ok(())
 }
 
-/// Persists an updated queue row and reindexes it. `prior` is the row copy
-/// the caller already holds (from its own load or an earlier mutation); when
-/// `None`, the stored row is loaded here as a fallback.
+/// Persists an updated pending row. `prior` is the row copy the caller
+/// already holds (from its own load or an earlier mutation); when `None`,
+/// the stored row is loaded here as a fallback. An op that no longer owns
+/// its stored row (squashed while executing) is skipped silently.
 pub async fn update_op(op: PendingOperation, prior: Option<&PendingOperation>) -> Result<()> {
     let owned_prior;
     let prior = if let Some(prior) = prior {
@@ -99,27 +135,10 @@ pub async fn update_op(op: PendingOperation, prior: Option<&PendingOperation>) -
         owned_prior.as_ref()
     };
     let _guards = lock_related_dedup_keys(&op, prior).await;
-
-    {
-        let idx = indexes().read().await;
-        if !owns_queue_row_locked(&idx, &op) {
-            return Ok(());
-        }
+    if !owns_stored_pending(&op).await? {
+        return Ok(());
     }
-
-    store_op(COL_PENDING, &op).await?;
-
-    with_indexes_mut(|idx| {
-        if !owns_queue_row_locked(idx, &op) {
-            return;
-        }
-        idx.upsert_pending(&op, prior);
-        idx.remove_dedup(op.id);
-        idx.set_dedup(&op);
-    })
-    .await;
-
-    Ok(())
+    store_op(COL_PENDING, &op).await
 }
 
 pub async fn complete(op: &PendingOperation) -> Result<()> {
@@ -147,13 +166,6 @@ async fn complete_locked_inner(op: &PendingOperation) -> Result<()> {
             format!("id={}: {delete_error:#}", op.id),
         );
     }
-
-    with_indexes_mut(|idx| {
-        idx.remove_pending_and_dedup(op.id, Some(op));
-        idx.remove_dead_letter(op.id, Some(op));
-    })
-    .await;
-
     Ok(())
 }
 
@@ -198,21 +210,11 @@ pub async fn complete_matching(pred: impl Fn(&PendingOperation) -> bool) -> Resu
 /// (e.g. marking messages failed) in that case.
 pub async fn move_to_dead_letter(op: &PendingOperation) -> Result<bool> {
     let guards = lock_related_dedup_keys(op, None).await;
-
-    {
-        let idx = indexes().read().await;
-        if !owns_queue_row_locked(&idx, op) {
-            return Ok(false);
-        }
+    if !owns_stored_pending(op).await? {
+        return Ok(false);
     }
 
     store_op_replacing(COL_DEAD_LETTER, op, &[(COL_PENDING, op.id)]).await?;
-
-    with_indexes_mut(|idx| {
-        idx.remove_pending_and_dedup(op.id, Some(op));
-        idx.insert_dead_letter(op);
-    })
-    .await;
     refresh_sync_status().await;
 
     // Release this op's dedup locks before evicting: a victim usually has a

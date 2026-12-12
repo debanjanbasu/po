@@ -11,7 +11,7 @@ use crate::{
         ctx::UserCtx,
         identity_doc, mutate_user,
         password::hash_pin,
-        require_user, session_crypto, store, store_user,
+        require_user, store, store_user,
         validation::{validate_dob, validate_pin},
     },
 };
@@ -25,6 +25,27 @@ pub enum SecurityUpdateError {
     Local(#[from] AnyhowError),
     #[error("Security updated locally; synchronization could not be queued")]
     SyncPending(#[source] AnyhowError),
+}
+
+/// Fills any missing runtime-crypto fields on `user` from the session
+/// user for the same account. Returns whether both fields are present
+/// afterwards.
+fn fill_runtime_from_session(user: &mut User) -> bool {
+    {
+        let session = SESSION.peek();
+        if let Some(session_user) = session
+            .user()
+            .filter(|u| u.account_id() == user.account_id())
+        {
+            if user.runtime.keypair.is_none() {
+                user.runtime.keypair = session_user.runtime.keypair.clone();
+            }
+            if user.runtime.dht_secret.is_none() {
+                user.runtime.dht_secret = session_user.runtime.dht_secret.clone();
+            }
+        }
+    }
+    user.runtime.keypair.is_some() && user.runtime.dht_secret.is_some()
 }
 
 /// Persists onboarding fields (DOB, PIN, terms, biometrics) for an existing user.
@@ -49,20 +70,7 @@ pub async fn update_onboarding(
     }
     let guard = lock_store(username.as_bytes()).await;
     let mut user = require_user(username).await?;
-    session_crypto::fill_runtime_crypto_from_session(&mut user);
-    if (user.runtime.keypair.is_none() || user.runtime.dht_secret.is_none())
-        && let Some(session_user) = SESSION
-            .peek()
-            .user()
-            .filter(|u| u.account_id() == user.account_id())
-    {
-        if user.runtime.keypair.is_none() {
-            user.runtime.keypair = session_user.runtime.keypair.clone();
-        }
-        if user.runtime.dht_secret.is_none() {
-            user.runtime.dht_secret = session_user.runtime.dht_secret.clone();
-        }
-    }
+    fill_runtime_from_session(&mut user);
     if let Some(p) = pin {
         user.security.pin_hash = hash_pin(p).await?;
     } else if user.security.pin_hash.is_empty() {
@@ -95,13 +103,13 @@ pub async fn update_onboarding(
     drop(guard);
     collect_fields(user.account_id(), &["username", "dob", "terms_accepted"]);
 
-    if session_crypto::fill_runtime_crypto_from_session(&mut user) {
+    if fill_runtime_from_session(&mut user) {
         return Ok(user);
     }
     let remembered_hash = match store::load_password_hash_opt(username).await? {
         Some(h) if !h.is_empty() => h,
         _ => {
-            session_crypto::fill_runtime_crypto_from_session(&mut user);
+            fill_runtime_from_session(&mut user);
             return Ok(user);
         }
     };
@@ -125,7 +133,7 @@ async fn restore_after_remember_failure(username: &str) -> Result<User> {
         store::delete_password_hash(username).await
     );
     let mut user = require_user(username).await?;
-    if session_crypto::fill_runtime_crypto_from_session(&mut user) {
+    if fill_runtime_from_session(&mut user) {
         return Ok(user);
     }
     bail!("invalid credentials")

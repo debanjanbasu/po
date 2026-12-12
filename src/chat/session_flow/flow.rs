@@ -218,7 +218,7 @@ pub async fn retry_pending_contact(contact: &ChatContact) -> Result<()> {
         "Contact already has a conversation record"
     );
     let ctx = UserCtx::try_current().context("Not logged in")?;
-    ensure!(ctx.keypair.is_some(), "Account identity is not unlocked");
+    ensure!(ctx.keypair().is_some(), "Account identity is not unlocked");
     clear_contact_work_cancellation(&ctx, &contact.dht_key);
     setup_conversation_local(&ctx, &contact.username, &contact.dht_key).await
 }
@@ -367,8 +367,8 @@ async fn enqueue_invite_retry(
     manifest_key_str: &str,
     signal: &PeerSignal,
 ) -> Result<()> {
-    let keypair = ctx
-        .keypair
+    let keypair_owned = ctx.keypair();
+    let keypair = keypair_owned
         .as_ref()
         .ok_or_else(|| anyhow!("invite retry requires local keypair"))?;
     ctx.enqueue_for_scoped_target(

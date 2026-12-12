@@ -125,9 +125,9 @@ pub fn LoginSignup() -> Element {
                 return Ok(());
             }
             match result {
-                Ok(GatedOutcome::Ran(AuthOutcome::Authenticated(user))) => {
-                    let mut user = *user;
-                    stage_local_auth(&mut user, attempt.2);
+                Ok(GatedOutcome::Ran(AuthOutcome::Authenticated(user, password_hash))) => {
+                    let user = *user;
+                    stage_local_auth(&user, Some(password_hash), attempt.2);
                     match finalize_admission_ui(
                         user,
                         is_current(),
@@ -173,12 +173,11 @@ pub fn LoginSignup() -> Element {
             let is_current =
                 || snapshot_is_current(&attempt, &username_value, &password_value, remember_me);
             match user::signup(&attempt.0, &attempt.1).await {
-                Ok(user) => {
+                Ok((user, password_hash)) => {
                     if !is_current() {
                         return Ok(());
                     }
-                    let mut user = user;
-                    stage_local_auth(&mut user, attempt.2);
+                    stage_local_auth(&user, Some(password_hash), attempt.2);
                     match finalize_admission_ui(
                         user,
                         is_current(),

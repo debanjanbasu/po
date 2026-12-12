@@ -14,10 +14,9 @@ mod time_format;
 
 pub use form::{
     AutoSubmitGate, FeedbackKind, FormFeedback, FormFieldHandle, TransientSetter, apply_form_input,
-    render_validated_date, render_validated_password, render_validated_pin, use_form_field_manual,
-    use_transient_message,
+    use_form_field_manual, use_transient_message,
 };
-pub use modal_dialog::{ModalDialog, close_modal_dialog, use_modal_dialog_id};
+pub use modal_dialog::{ConfirmModal, ModalDialog, close_modal_dialog, use_modal_dialog_id};
 pub use page_not_found::PageNotFound;
 pub use qr_acquire_buttons::QrAcquireButtons;
 pub use qr_scanner_overlay::QrScannerOverlay;

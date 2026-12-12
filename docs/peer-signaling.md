@@ -14,7 +14,7 @@ Because Veilid private routes keep sender identity anonymous when sender privacy
 | `src/chat/signal/dispatch.rs` | Incoming signal parsing, proof verification, and handler routing |
 | `src/chat/signal/nudge.rs` + `src/sync/queue/mod.rs` | Same-account sibling-device nudge send path and post-publish scope aggregation |
 | `src/user/watcher/resync.rs` | Scope-selected identity/child pulls after a nudge |
-| `src/chat/signal/routes/routes_send.rs` | Route publish/resolve/cache, prepared-payload fanout, and per-identity route expiry |
+| `src/chat/signal/routes/` | Local-route publish (mod.rs), DHT subkey-8 entry codec (routes_dht.rs), and per-send resolve/import/send/release with no route cache (routes_send.rs) |
 | `src/chat/hooks/send.rs` + `src/chat/hooks/mod.rs` | New-data and typing/stop-typing send-side integration |
 | `src/chat/invite/` | Durable invite persistence/accept flow, proof-verified invite-ack handling, and sender-signed `NewData` fan-out |
 
@@ -169,13 +169,13 @@ Invite delivery now uses an explicit ack loop:
 
 Invite acceptance still hydrates manifest/roster/key-ring plus the current member head pages before any `ConvFeedSync` enqueue can publish local defaults, then sends sender-signed `NewData` nudges after local state is saved. Archive history backfills in a session-scoped background task so accept is not O(history).
 
-Signals still fan out to **all** resolved device routes for the peer identity, and the route sends run unbounded via `helpers::concurrency::map_concurrent` (see [docs/concurrency.md](concurrency.md)), reusing one prepared payload buffer per fan-out. Route-cache expiry is lazy/per-identity instead of a full-map prune on every send. If all routes fail, route cache eviction forces the next send to re-resolve from DHT; for **durable** signals (`NewData`, invite and invite-ack) that send then re-resolves once and re-sends once, because a peer that restarted without republishing keeps being re-imported from a fresh-but-dead blob until its cache entry expires. `Typing`/`StopTyping` stay single-shot: a replay would resurrect an indicator the peer already cleared. `SyncNudge` is also single-shot — the durable paths (watches, inspect poll) already cover a lost nudge.
+Signals fan out to **all** device routes resolved for the peer identity, reusing one prepared payload buffer per fan-out. There is no remote-route cache: every send re-reads the peer's route subkey from DHT, imports the blobs, sends concurrently with a per-route timeout, and releases the imports when the attempt ends. For **durable** signals (`NewData`, invite and invite-ack) a fully failed attempt is followed by one re-resolve and re-send, so a peer that restarted and republished between attempts is reached. `Typing`/`StopTyping` stay single-shot: a replay would resurrect an indicator the peer already cleared. `SyncNudge` is also single-shot — the durable paths (watches, inspect poll) already cover a lost nudge.
 
 ### Route publication
 
 A device publishes its private route blob to subkey 8 of its own identity record. The publish runs on session start and on each DHT-readiness edge, and retries with backoff (2s → 4s → 8s → 16s → 32s, six attempts).
 
-**"No identity yet" is a retryable outcome, not success.** At session start the identity record is created by an async `CreateIdentity` op, so a publish that runs before it lands has nowhere to write. Treating that as success ended the retry loop, and the device stayed unreachable to peers until the 45 s route heartbeat happened to publish — long enough for a peer's first invite to find an empty route subkey and be deferred to the (2 h-capped) invite backoff.
+**"No identity yet" is a retryable outcome, not success.** At session start the identity record is created by an async `CreateIdentity` op, so a publish that runs before it lands has nowhere to write. Treating that as success ended the retry loop, and the device stayed unreachable to peers until some later publish edge — long enough for a peer's first invite to find an empty route subkey and be deferred to the (2 h-capped) invite backoff. Route entries are resolved without a freshness window: an entry stays usable until the device replaces it or it is pushed out by the entry cap, and a dead route simply fails its send.
 
 ### Same-account sync nudges
 

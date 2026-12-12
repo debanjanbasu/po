@@ -12,7 +12,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use dioxus::prelude::ReadableExt;
 use tokio::sync::OwnedMutexGuard;
-use veilid_core::{KeyPair, bytes::Bytes};
+use veilid_core::{KeyPair, SharedSecret, bytes::Bytes};
 
 use crate::{
     helpers::store_lock::lock_store,
@@ -31,7 +31,6 @@ pub struct UserCtx {
     pub username: Arc<str>,
     pub account_id: Arc<str>,
     pub dht_key: Arc<str>,
-    pub keypair: Option<KeyPair>,
 }
 
 impl UserCtx {
@@ -43,8 +42,33 @@ impl UserCtx {
                 username: u.username_arc(),
                 account_id: u.account_id_arc(),
                 dht_key: u.dht_key_arc(),
-                keypair: u.runtime.keypair.clone(),
             })
+        })
+    }
+
+    /// The session user's decrypted keypair, read live from `SESSION`.
+    ///
+    /// The keypair's canonical copy is `User.runtime.keypair` on the
+    /// session user; this snapshot deliberately does not duplicate it.
+    /// `None` when the session no longer holds this account (or holds no
+    /// keypair for it — e.g. a queue-op context for a signed-out account).
+    #[must_use]
+    pub fn keypair(&self) -> Option<KeyPair> {
+        SESSION.with(|s| {
+            s.user()
+                .filter(|u| u.account_id() == self.account_id.as_ref())
+                .and_then(|u| u.runtime.keypair.clone())
+        })
+    }
+
+    /// The session user's DHT secret, read live from `SESSION` (see
+    /// [`Self::keypair`]).
+    #[must_use]
+    pub fn dht_secret(&self) -> Option<SharedSecret> {
+        SESSION.with(|s| {
+            s.user()
+                .filter(|u| u.account_id() == self.account_id.as_ref())
+                .and_then(|u| u.runtime.dht_secret.clone())
         })
     }
 
@@ -102,7 +126,6 @@ impl UserCtx {
             username,
             account_id,
             dht_key: Arc::from(""),
-            keypair: None,
         }
     }
     /// Construct from a `User` reference — for use outside the Dioxus runtime
@@ -113,7 +136,6 @@ impl UserCtx {
             username: user.username_arc(),
             account_id: user.account_id_arc(),
             dht_key: user.dht_key_arc(),
-            keypair: user.runtime.keypair.clone(),
         }
     }
 

@@ -20,9 +20,10 @@ local save → enqueue (TableDB) → notify → drain loop → IdentityContext /
 
 | File | Purpose |
 |------|---------|
-| `src/sync/pending_ops/mod.rs` | Queue facade (public API), dedup indexes, dead-letter orchestration |
-| `src/sync/pending_ops/indexes.rs` | In-memory indexes (`pending`, `pending_by_id`, `dead_letter`, dedup maps) |
-| `src/sync/pending_ops/storage.rs` | TableDB persistence/load helpers + stale rewrite hooks |
+| `src/sync/pending_ops/mod.rs` | Queue facade (public API), dedup keys/locks, queue queries, account cleanup |
+| `src/sync/pending_ops/flow.rs` | Enqueue (squash), completion, pending→dead-letter transitions |
+| `src/sync/pending_ops/dead_letter.rs` | DLQ retry/dismiss (single + bulk) and over-cap eviction |
+| `src/sync/pending_ops/storage.rs` | TableDB persistence; `load_all_rows` (both lanes, filtered/sorted in memory) + first-load crash-residue prune and counter seeding |
 | `src/sync/queue/` | Background drain orchestration (network gate, wake scheduling, dispatch loop) |
 | `src/sync/queue_policy.rs` | Queue policy: `LaneKey`, ready window, active-user prioritization, retry/dead-letter decisions (`OpFamily` is defined in `models/pending_operation.rs` and re-exported here) |
 | `src/user/identity_context.rs` | `IdentityContext` — bundles record key, keypair, secret, user for sync |
@@ -60,12 +61,12 @@ Steps 1–2 (save) and 3–4 (enqueue) execute **sequentially** — save complet
 
 ### 2. Enqueue
 
-`pending_ops::enqueue()` persists the op to TableDB and inserts it into an in-memory `BTreeSet` index sorted by `(scheduled_at, sequence_number, id)` for ordered processing.
+`pending_ops::enqueue()` loads both queue columns, finds the dedup siblings in memory, and persists the op to TableDB in one atomic batch that also retires every displaced row. There is no in-memory index layer: TableDB is the source of truth and every queue read (`list_pending`, `list_ready_pending`, `queue_counts`, drain) scans both columns and filters/sorts in memory.
 
 **Squashing**: Every enqueue keeps its freshly assigned `id` and `sequence_number`. The dedup key `(account_id, OpType, target)` atomically hands ownership to the newest pending row, so rapid local edits still collapse to one latest-write sync without reusing queue identity. (`Chat` squashes `ConversationIndex` syncs, while `ConvFeedSync` unions queued message IDs across coalesced feed publishes.) `target` is typed, not a raw string: most ops carry one key, and an invite retry carries both the recipient peer and the conversation it opens (`DedupTarget::Invite`), so two conversations with the same peer stay distinct without joining keys into a delimited string.
-On collision, the previous owner is removed from the in-memory `BTreeSet` / `pending_by_id` / lane-tagged dedup indexes and is best-effort deleted from TableDB. The dedup lock key length-prefixes each target string through `helpers::framing` (`push_str`), so no two keys serialize to the same bytes. If an older row survives a crash or partial transition, `init_indexes()` self-heals by keeping the newest pending-or-DLQ owner for that dedup key and pruning stale duplicates.
+On collision, the previous owner is retired by the same `store_op_replacing` batch that writes the new row — no separate delete leg. The dedup lock key length-prefixes each target string through `helpers::framing` (`push_str`), so no two keys serialize to the same byte string. Startup is the first queue load, not a separate rebuild: the first load after a restart prunes crash residue (completion/row-cleanup markers, pending rows shadowed by a same-id dead-letter row, and dedup duplicates — keeping the newest pending-or-DLQ owner per dedup key, with feed message IDs unioned into a feed winner), and seeds the id/sequence counters from the persisted maxima. An op minted before that first load seeded the counters is re-minted (fresh id + sequence) inside `enqueue()` when it collides with a persisted row. If the prune batch fails it is retried on the next load; the pruned rows are excluded from the current load's result either way.
 
-Queue loads reject rows whose decoded operation ID does not match the TableDB key. Runtime corrupt-row cleanup compares the observed value again under the shared row lock before deleting or removing its index; newer-schema rows remain preserved.
+Queue loads reject rows whose decoded operation ID does not match the TableDB key. Runtime corrupt-row cleanup compares the observed value again under the shared row lock before deleting; newer-schema rows remain preserved.
 
 ### 3. Notify
 
@@ -142,11 +143,11 @@ Failed ops (via `queue_policy::retry_decision`):
 
 ### 8. Dead Letter Queue (DLQ)
 
-Finite-retry ops move to the DLQ after `MAX_RETRIES` (5) failures; `ReencryptSubkeys` retries indefinitely, and `ConvInviteSignal` dead-letters after `INVITE_MAX_RETRIES` (12) failures. Under the dedup-key lock, `move_to_dead_letter()` calls `store_op_replacing()` to atomically write the DLQ row and retire its pending predecessor before updating in-memory indexes. There is no separate `delete_pending` leg. The APIs are `retry_from_dead_letter()`, `retry_all_dead_letters()`, `dismiss_from_dead_letter()`, and `dismiss_all_dead_letters()`.
+Finite-retry ops move to the DLQ after `MAX_RETRIES` (5) failures; `ReencryptSubkeys` retries indefinitely, and `ConvInviteSignal` dead-letters after `INVITE_MAX_RETRIES` (12) failures. Under the dedup-key lock, `move_to_dead_letter()` calls `store_op_replacing()` to atomically write the DLQ row and retire its pending predecessor. There is no separate `delete_pending` leg. The APIs are `retry_from_dead_letter()`, `retry_all_dead_letters()`, `dismiss_from_dead_letter()`, and `dismiss_all_dead_letters()`; a lane growing past `MAX_DEAD_LETTERS` evicts its oldest (lowest-id) rows through the regular dismiss path.
 
 Conversation feed messages persist a local delivery status (`Pending`, `Sent`, or `Failed`). Each `ConvFeedSync` payload contains the exact set of message IDs it covers as a sorted, newline-delimited list. Squashing unions the displaced and replacement operations' ID sets. Success and DLQ transitions therefore update only the covered messages; an empty set is valid for feed syncs that cover no delivery rows. The conversation UI exposes failed-message retry, which returns exactly the selected message to pending before re-enqueuing the conversation feed.
 
-Dead-letter retry refuses to overwrite a newer pending owner for the same dedup key. In that case the stale DLQ row is discarded (and any displaced same-id pending row is cleaned up) instead of resurrecting older state over the replacement. If the stale row cannot be deleted immediately, the queue persists a row-cleanup marker in that column so restart rebuild drops the residue instead of reviving it. Likewise, successful completion deletes lingering same-id pending + dead-letter residue together, and falls back to a durable completion marker if final cleanup cannot finish atomically.
+Dead-letter retry is a plain re-enqueue, with no ownership arbitration: it resets `attempts`/`last_error`/`scheduled_at`, unions feed message IDs with any pending owner and dead-letter siblings for the same dedup key, and writes the pending row in one batch that retires those displaced rows — the same squash a fresh `enqueue()` performs, so a stale DLQ row can never resurrect older state over a replacement without also absorbing its feed coverage. Dismiss deletes the dead-letter row (a same-id pending row, if any, is left alone). Successful completion deletes lingering same-id pending + dead-letter residue together (`delete_both_rows`), and falls back to a durable completion marker if final cleanup cannot finish atomically; such markers are invisible to loads and are deleted by the first-load prune.
 
 ### Queue/Training/Upgrade Status Signals
 
@@ -161,7 +162,7 @@ signals plus a monotonic queue-content revision:
 - `TRAINING_STATUS` (`storage::training_status`) tracks dictionary training lifecycle.
 - `UPGRADE_STATUS` (`storage::upgrade_status`) tracks owner-scoped local recompression and DHT dictionary-sync progress.
 
-`SYNC_STATUS` refresh is now intentionally **coalesced** for drain-owned mutations: `process_queue()` refreshes once when a drain starts, `ProcessingGuard::drop()` refreshes once when it finishes, and per-op bookkeeping inside `complete()` / `move_to_dead_letter()` no longer rewrites the signal after every row transition. Direct/manual queue mutations that are not followed by the guard (`enqueue`, single/bulk DLQ retry, single/bulk DLQ dismiss, startup rebuild, account cleanup) still refresh immediately.
+`SYNC_STATUS` refresh is now intentionally **coalesced** for drain-owned mutations: `process_queue()` refreshes once when a drain starts, `ProcessingGuard::drop()` refreshes once when it finishes, and per-op bookkeeping inside `complete()` / `move_to_dead_letter()` no longer rewrites the signal after every row transition. Direct/manual queue mutations that are not followed by the guard (`enqueue`, single/bulk DLQ retry, single/bulk DLQ dismiss, account cleanup) still refresh immediately.
 
 `SYNC_STATUS` is device-wide: queue counts remain visible across logout, and session teardown does not clear the signal.
 

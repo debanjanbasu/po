@@ -1,7 +1,6 @@
 //! Shared QR display card with download and share actions.
 
 use base64::engine::{Engine, general_purpose::STANDARD};
-use bytes::Bytes;
 use dioxus::prelude::*;
 
 use crate::{

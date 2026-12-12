@@ -3,15 +3,14 @@
 //! encryption are handled transparently.
 //!
 //! Owns: `src/veilid/store/` — encoding ([`mode`]), record lifecycle +
-//! scope locks ([`lifecycle`]), pins, watches, transactions, and the public
-//! subkey API. See docs/dht-architecture.md.
+//! scope locks ([`lifecycle`]), pins, watches, and the public subkey API.
+//! See docs/dht-architecture.md.
 
 mod api;
 mod lifecycle;
 mod mode;
 mod pushed;
 mod reconcile;
-mod transaction;
 
 // Read surface: `load_opt_with_mode` (private, in `mode`) is the single read
 // implementation; `load_opt`, `load_structured`, `load_unencrypted`, and
@@ -31,4 +30,3 @@ pub use lifecycle::{
 pub use mode::{StoreMode, decode_with_mode, store_with_mode};
 pub use pushed::{PushedValue, load_opt_preferring_push, pushed_value};
 pub use reconcile::{ReconcileWriteError, reconcile_write, reconcile_write_open};
-pub use transaction::{DhtTx, with_transaction};

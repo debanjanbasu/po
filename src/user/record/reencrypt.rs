@@ -2,7 +2,6 @@
 use std::mem;
 
 use anyhow::{Context, Result, bail, ensure};
-use bytes::Bytes;
 use tokio::try_join;
 use veilid_core::{KeyPair, RecordKey, SharedSecret};
 use zeroize::Zeroizing;
@@ -13,7 +12,7 @@ use crate::{
     helpers::encryption::{crypto_system, decrypt_with_nonce, encrypt_with_nonce},
     storage::automerge::from_automerge_async,
     user::{User, identity_layout as layout, sync_models::SyncPointers},
-    veilid::store::{self, DhtTx},
+    veilid::store::{self, StoreMode},
 };
 
 use super::{child::child_owner_keypair, create::keypair_blob};
@@ -41,13 +40,10 @@ pub async fn reencrypt_subkeys(
                 if !child_has_values(&key, pointer.subkey_count).await? {
                     return Ok(());
                 }
-                store::with_transaction(vec![key.clone()], |tx| async move {
-                    for subkey in 0..u32::from(pointer.subkey_count) {
-                        reencrypt_one(&tx, &key, subkey, old_secrets, new_secret, false).await?;
-                    }
-                    Ok(())
-                })
-                .await
+                for subkey in 0..u32::from(pointer.subkey_count) {
+                    reencrypt_one(&key, subkey, old_secrets, new_secret, false).await?;
+                }
+                Ok(())
             },
         )
         .await
@@ -92,54 +88,50 @@ async fn migrate_identity(
         // Rewrap compressed dictionary bytes verbatim, before attempting
         // the only structured decode the migration needs: the registry.
         let dict_key = &key;
-        store::with_transaction(vec![key.clone()], |tx| async move {
-            try_join!(
-                reencrypt_one(
-                    &tx,
-                    dict_key,
-                    layout::SUBKEY_DICT_BLOB,
-                    old_secrets,
-                    new_secret,
-                    false
-                ),
-                reencrypt_one(
-                    &tx,
-                    dict_key,
-                    layout::SUBKEY_DICT_META,
-                    old_secrets,
-                    new_secret,
-                    false
-                ),
-            )?;
-            Ok(())
-        })
-        .await?;
-        store::with_transaction(vec![key.clone()], |tx| async move {
-            let pointers = Box::pin(migrate_core(&tx, &key, old_secrets, new_secret)).await?;
-            if let Some(expected) = expected_children {
-                ensure!(
-                    &pointers == expected,
-                    "Child registry changed during password rotation; retry required"
-                );
-                tx.set_unencrypted(&key, layout::SUBKEY_KEYPAIR, keypair_blob(user)?)
-                    .await?;
-            }
-            Ok(pointers)
-        })
-        .await
+        try_join!(
+            reencrypt_one(
+                dict_key,
+                layout::SUBKEY_DICT_BLOB,
+                old_secrets,
+                new_secret,
+                false
+            ),
+            reencrypt_one(
+                dict_key,
+                layout::SUBKEY_DICT_META,
+                old_secrets,
+                new_secret,
+                false
+            ),
+        )?;
+        let pointers = Box::pin(migrate_core(&key, old_secrets, new_secret)).await?;
+        if let Some(expected) = expected_children {
+            ensure!(
+                &pointers == expected,
+                "Child registry changed during password rotation; retry required"
+            );
+            store::store_with_mode(
+                &key,
+                layout::SUBKEY_KEYPAIR,
+                keypair_blob(user)?,
+                None,
+                StoreMode::Unencrypted,
+            )
+            .await?
+            .require_written()?;
+        }
+        Ok(pointers)
     })
     .await
 }
 
 async fn migrate_core(
-    tx: &DhtTx,
     key: &RecordKey,
     old_secrets: &[SharedSecret],
     new_secret: &SharedSecret,
 ) -> Result<SyncPointers> {
     let (_, _, _, pointers, _) = try_join!(
         reencrypt_one(
-            tx,
             key,
             layout::SUBKEY_PROFILE,
             old_secrets,
@@ -147,7 +139,6 @@ async fn migrate_core(
             true
         ),
         reencrypt_one(
-            tx,
             key,
             layout::SUBKEY_SECURITY,
             old_secrets,
@@ -155,7 +146,6 @@ async fn migrate_core(
             true
         ),
         reencrypt_one(
-            tx,
             key,
             layout::SUBKEY_APP_STATE,
             old_secrets,
@@ -163,7 +153,6 @@ async fn migrate_core(
             true
         ),
         reencrypt_one(
-            tx,
             key,
             layout::SUBKEY_POINTERS,
             old_secrets,
@@ -171,7 +160,6 @@ async fn migrate_core(
             true
         ),
         reencrypt_one(
-            tx,
             key,
             layout::SUBKEY_PAIRING_BEACON,
             old_secrets,
@@ -186,14 +174,13 @@ async fn migrate_core(
 }
 
 async fn reencrypt_one(
-    tx: &DhtTx,
     key: &RecordKey,
     subkey: u32,
     old_secrets: &[SharedSecret],
     new_secret: &SharedSecret,
     required: bool,
 ) -> Result<Option<Zeroizing<Vec<u8>>>> {
-    let Some(raw) = tx.get_raw(key, subkey).await? else {
+    let Some(raw) = store::read_subkey_raw(key, subkey, true).await? else {
         ensure!(!required, "Required identity subkey {subkey} is missing");
         return Ok(None);
     };
@@ -205,7 +192,7 @@ async fn reencrypt_one(
         if let Ok(plaintext) = decrypt_with_nonce(&raw, secret, &crypto) {
             let plaintext = Zeroizing::new(plaintext);
             let ciphertext = encrypt_with_nonce(&plaintext, new_secret, &crypto)?;
-            tx.set_raw(key, subkey, ciphertext)
+            store::write_subkey_raw(key, subkey, ciphertext)
                 .await
                 .with_context(|| format!("Password rotation write failed at subkey {subkey}"))?;
             return Ok(Some(plaintext));

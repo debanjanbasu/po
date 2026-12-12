@@ -14,11 +14,12 @@ use crate::{
         background_errors::report_nonfatal,
         backup::{self, BackupSection},
     },
-    user::{ctx::UserCtx, get_session_crypto},
+    user::ctx::UserCtx,
 };
 use dioxus::prelude::*;
 
-use super::shared::{SyncSurface, build_identity_section, load_and_pack, pack_surface};
+use super::shared::{SyncSurface, pack_surface};
+use crate::storage::backup_restore::{build_identity_section, load_and_pack};
 
 /// Present the prepared backup only for the initiating session.
 async fn finish_export(
@@ -84,8 +85,8 @@ pub(super) fn ExportSection(
             }
             let result = async {
                 let ctx = ctx.ok_or_else(|| "No active session".to_string())?;
-                let secret = get_session_crypto(&ctx.username)
-                    .map(|c| c.dht_secret.clone())
+                let secret = ctx
+                    .dht_secret()
                     .ok_or_else(|| "Session secret unavailable".to_string())?;
                 let key = ctx.storage_key();
                 let sections = if let Some(surface) = surface {

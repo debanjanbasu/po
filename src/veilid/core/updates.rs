@@ -21,14 +21,11 @@ use veilid_core::{
 };
 
 use crate::{
-    chat::{
-        record::retry_failed_hydrations,
-        signal::{handle_app_message, handle_dead_routes, publish_local_route},
-    },
-    config,
+    chat::signal::{handle_app_message, handle_dead_routes, publish_local_route},
     global_state::network_status,
     helpers::{spawn, store_lock::recover_poison},
     nonfatal,
+    session::epoch::SessionGuard,
     sync::{NETWORK_CHANGED, pending_ops::retry_all_dead_letters, queue as sync_queue},
     user::{
         child_watch,
@@ -38,8 +35,8 @@ use crate::{
     veilid::{change_dispatcher, network::NetworkStatus as AppNetworkStatus},
 };
 
-const APP_MESSAGE_BUFFER: usize = config::dispatcher::CHANNEL_CAPACITY * 4;
-const ROUTE_CHANGE_BUFFER: usize = config::dispatcher::CHANNEL_CAPACITY;
+const APP_MESSAGE_BUFFER: usize = 1024;
+const ROUTE_CHANGE_BUFFER: usize = 256;
 
 /// Clearable update ingress — replaced on each Veilid init cycle.
 static UPDATE_INGRESS: Mutex<Option<Arc<UpdateIngress>>> = Mutex::new(None);
@@ -105,7 +102,12 @@ impl UpdateIngress {
                     change.count,
                     change.value.is_some(),
                 );
-                change_dispatcher::enqueue(*change);
+                let guard = SessionGuard::capture();
+                spawn(async move {
+                    if guard.is_current() {
+                        handle_dht_change(Arc::from(change.key.to_string().as_str()), change).await;
+                    }
+                });
             }
             VeilidUpdate::RouteChange(change) => {
                 try_send_or_warn(&self.route_change_tx, *change, "route change");
@@ -446,11 +448,6 @@ async fn handle_attachment(attachment: VeilidStateAttachment) {
             "Failed to retry dead-lettered ops on reconnect",
             retry_all_dead_letters().await
         );
-        // Retry conversations that failed to hydrate during pairing, off this
-        // worker: a multi-minute batch awaited inline would stall the sole
-        // `network_status` writer, queueing a detach behind it while
-        // `dht_ready` stayed true from the update that started it.
-        spawn(retry_failed_hydrations());
         sync_queue::get_sync_queue().notify_enqueue();
         // Publish only on the edge: churn here would invalidate routes
         // peers cached. Route death is handled by `handle_dead_routes`.
@@ -470,7 +467,7 @@ async fn handle_attachment(attachment: VeilidStateAttachment) {
             // Veilid can rearm a watch only if pinning succeeded previously.
             // Retry child pointers whose first pin failed after startup.
             spawn(async {
-                child_watch::sync().await;
+                watch_manager::sync_children().await;
             });
         }
     }
@@ -501,7 +498,7 @@ fn spawn_startup_sync_retry() {
         nonfatal!(
             "veilid.core.updates",
             "Failed to re-arm identity watch on reconnect",
-            start().await
+            watch_manager::start_identity().await
         );
         resync_identity().await;
     });

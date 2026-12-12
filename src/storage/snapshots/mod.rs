@@ -28,8 +28,8 @@ use crate::{
 };
 
 use super::store_trait::{
-    COL_AUTOMERGE, COL_SNAPSHOT, CrdtModel, DUAL_FORMAT_TABLE_COLS, compaction_watermark_entry,
-    decode_snapshot, load_automerge_current_marker, load_local, load_user_retention_policy,
+    COL_AUTOMERGE, COL_SNAPSHOT, CrdtModel, DUAL_FORMAT_TABLE_COLS, ReservedMeta,
+    compaction_watermark_entry, decode_snapshot, load_local, load_user_retention_policy,
     replace_local,
 };
 
@@ -570,11 +570,11 @@ pub async fn maybe_compact<T: CrdtModel>(
         return Ok(false);
     }
 
-    if load_automerge_current_marker(model_table, account_key)
+    let current_marker = Table::open(model_table, DUAL_FORMAT_TABLE_COLS)
         .await?
-        .as_deref()
-        != Some(expected_marker)
-    {
+        .load_opt(COL_AUTOMERGE, &ReservedMeta::Currentness.key(account_key))
+        .await?;
+    if current_marker.as_deref() != Some(expected_marker) {
         return Ok(false);
     }
 
@@ -701,7 +701,7 @@ pub async fn delete_all_for_account(account_key: &[u8]) -> Result<()> {
             payload_key_matches_account as fn(&[u8], &[u8]) -> bool,
         ),
     ] {
-        let keys: Vec<bytes::Bytes> = table
+        let keys: Vec<veilid_core::bytes::Bytes> = table
             .raw()
             .get_keys(col)
             .await?

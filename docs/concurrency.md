@@ -524,8 +524,8 @@ let start = std::time::Instant::now(); // PANICS on WASM
 
 ## Timer Discipline
 
-**Files:** `src/user/inspect_poll.rs`, `src/compression/{recompression,trainer}.rs`,
-`src/sync/queue/mod.rs`, `src/config.rs`
+**Files:** `src/compression/{recompression,trainer}.rs`, `src/sync/queue/mod.rs`,
+`src/config.rs`
 
 Wait for something you can observe, not for a clock. The app's convention is a
 `select!` between the event that ends the wait — `NETWORK_CHANGED`,

@@ -1,15 +1,25 @@
-//! Remembered sessions: staged remember-me effects and last-active tracking.
+//! Remembered sessions: staged admission effects and last-active tracking.
+//!
+//! One slot holds the single staged admission for the next
+//! `complete_admission`: either a local credential login's remember-me
+//! effect or a device-login (pairing) commit. Staging either overwrites
+//! the other — only the latest admission attempt's effects can apply,
+//! and only to the username it was staged for.
 
 use crate::{
     helpers::store_lock::recover_poison,
+    models::app_state::AppState,
     nonfatal,
     session::epoch::SessionGuard,
     storage::background_errors::report_nonfatal,
-    user::{User, next_admission_id, store},
+    user::{User, store},
 };
 use anyhow::anyhow;
 use std::sync::{Arc, LazyLock, Mutex};
+use veilid_core::RecordKey;
 use zeroize::Zeroizing;
+
+use super::super::{IdentitySeedDocs, PairingRun};
 
 pub(in crate::user) enum RememberedSessionEffect {
     Store(Zeroizing<Vec<u8>>),
@@ -17,14 +27,57 @@ pub(in crate::user) enum RememberedSessionEffect {
     Skip,
 }
 
-struct PendingLocalAuth {
-    username: Arc<str>,
-    admission_id: u64,
-    remember_effect: RememberedSessionEffect,
+/// The one staged admission awaiting `complete_admission`.
+pub(in crate::user) enum StagedAdmission {
+    /// Local credential login: only the remember-me effect is deferred.
+    Remember {
+        username: Arc<str>,
+        effect: RememberedSessionEffect,
+    },
+    /// Device-login (pairing) admission: the paired user row, app-state
+    /// snapshot, and identity docs commit only once this admission lands.
+    /// Boxed: the payload dwarfs the `Remember` variant.
+    DeviceLogin(Box<StagedDeviceLogin>),
 }
 
-static PENDING_LOCAL_AUTH: LazyLock<Mutex<Option<PendingLocalAuth>>> =
+/// Payload of [`StagedAdmission::DeviceLogin`].
+pub(in crate::user) struct StagedDeviceLogin {
+    pub username: Arc<str>,
+    pub dht_key: RecordKey,
+    pub app_state: AppState,
+    pub identity_docs: IdentitySeedDocs,
+    pub effect: RememberedSessionEffect,
+    pub run: PairingRun,
+}
+
+impl StagedAdmission {
+    fn username(&self) -> &str {
+        match self {
+            Self::Remember { username, .. } => username,
+            Self::DeviceLogin(login) => &login.username,
+        }
+    }
+}
+
+static STAGED_ADMISSION: LazyLock<Mutex<Option<StagedAdmission>>> =
     LazyLock::new(|| Mutex::new(None));
+
+pub(in crate::user) fn stage_admission(staged: StagedAdmission) {
+    *recover_poison(STAGED_ADMISSION.lock()) = Some(staged);
+}
+
+pub(in crate::user) fn clear_staged_admission() {
+    *recover_poison(STAGED_ADMISSION.lock()) = None;
+}
+
+/// Takes the staged admission when it was staged for `user`'s username.
+pub(in crate::user) fn take_staged_admission(user: &User) -> Option<StagedAdmission> {
+    let mut guard = recover_poison(STAGED_ADMISSION.lock());
+    let matches = guard
+        .as_ref()
+        .is_some_and(|staged| staged.username() == user.username());
+    if matches { guard.take() } else { None }
+}
 
 /// Builds the deferred remember-me update for a just-verified admission
 /// attempt without mutating persistent state yet.
@@ -54,46 +107,26 @@ pub(in crate::user) fn build_remembered_session_effect(
     )
 }
 
-pub fn stage_local_auth(user: &mut User, remember_me: bool) {
-    let admission_id = next_admission_id();
-    let remember_effect =
-        build_remembered_session_effect(user.runtime.password_hash.take(), remember_me);
-    user.runtime.admission_id = Some(admission_id);
-    *recover_poison(PENDING_LOCAL_AUTH.lock()) = Some(PendingLocalAuth {
+pub fn stage_local_auth(user: &User, password_hash: Option<Zeroizing<String>>, remember_me: bool) {
+    let effect = build_remembered_session_effect(password_hash, remember_me);
+    stage_admission(StagedAdmission::Remember {
         username: user.username_arc(),
-        admission_id,
-        remember_effect,
+        effect,
     });
-}
-
-pub(in crate::user) fn clear_pending_local_auth() {
-    *recover_poison(PENDING_LOCAL_AUTH.lock()) = None;
-}
-
-pub(in crate::user) fn take_matching_staged<T>(
-    slot: &Mutex<Option<T>>,
-    user: &User,
-    key: impl FnOnce(&T) -> (&str, u64),
-) -> Option<T> {
-    let mut guard = recover_poison(slot.lock());
-    let matches = guard.as_ref().is_some_and(|pending| {
-        let (username, admission_id) = key(pending);
-        username == user.username() && Some(admission_id) == user.runtime.admission_id
-    });
-    let taken = if matches { guard.take() } else { None };
-    drop(guard);
-    taken
 }
 
 pub(in crate::user) async fn apply_pending_local_auth(user: &User, guard: &SessionGuard) {
     if !guard.is_current() {
         return;
     }
-    if let Some(PendingLocalAuth {
-        remember_effect, ..
-    }) = take_matching_staged(&PENDING_LOCAL_AUTH, user, |p| (&p.username, p.admission_id))
-    {
-        apply_remembered_session_effect(user, remember_effect, guard).await;
+    match take_staged_admission(user) {
+        Some(StagedAdmission::Remember { effect, .. }) => {
+            apply_remembered_session_effect(user, effect, guard).await;
+        }
+        // A staged device login is not this path's effect — put it back
+        // for `apply_pending_device_login`, which runs right after.
+        Some(staged @ StagedAdmission::DeviceLogin(..)) => stage_admission(staged),
+        None => {}
     }
 }
 

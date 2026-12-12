@@ -7,7 +7,6 @@ use std::borrow::Cow;
 use anyhow::{Error, Result};
 use automerge::AutoCommit;
 use autosurgeon::{hydrate, reconcile};
-use bytes::Bytes;
 use tokio::try_join;
 
 use crate::{
@@ -69,12 +68,6 @@ impl ReservedMeta {
     }
 }
 
-/// The `COL_AUTOMERGE` currentness-marker key for a row — shorthand for
-/// [`ReservedMeta::Currentness`], the entry the save/merge paths name directly.
-#[must_use]
-pub fn automerge_marker_key(key: &[u8]) -> Vec<u8> {
-    ReservedMeta::Currentness.key(key)
-}
 
 /// Deletes a dual-format row: snapshot, automerge doc, and every reserved
 /// metadata entry, in one `apply_batch`.
@@ -107,7 +100,7 @@ pub fn compaction_watermark_entry(key: &[u8], doc_len: usize) -> (Vec<u8>, [u8; 
 /// The raw doc length at a row's last successful compaction; `0` when never
 /// compacted. A malformed entry is reported and treated as absent — the only
 /// consequence is one redundant compaction attempt.
-pub async fn load_compaction_watermark(table: &Table, key: &[u8]) -> Result<usize> {
+async fn load_compaction_watermark(table: &Table, key: &[u8]) -> Result<usize> {
     let Some(bytes) = table
         .load_opt(COL_AUTOMERGE, &ReservedMeta::CompactionWatermark.key(key))
         .await?
@@ -125,17 +118,6 @@ pub async fn load_compaction_watermark(table: &Table, key: &[u8]) -> Result<usiz
     Ok(usize::try_from(u64::from_le_bytes(word)).unwrap_or(usize::MAX))
 }
 
-pub async fn load_automerge_current_marker(
-    table: &'static str,
-    key: &[u8],
-) -> Result<Option<Vec<u8>>> {
-    let meta_key = automerge_marker_key(key);
-    Table::open(table, DUAL_FORMAT_TABLE_COLS)
-        .await?
-        .load_opt(COL_AUTOMERGE, &meta_key)
-        .await
-        .map(|opt| opt.map(Into::into))
-}
 
 /// Column 0: Cap'n Proto snapshot (fast zero-copy reads).
 pub const COL_SNAPSHOT: u32 = 0;
@@ -256,7 +238,7 @@ pub async fn seed_local_doc<T: CrdtModel>(key: &[u8], written: &[u8]) -> Result<
             &[
                 (COL_SNAPSHOT, key, &snapshot),
                 (COL_AUTOMERGE, key, written),
-                (COL_AUTOMERGE, &automerge_marker_key(key), &marker),
+                (COL_AUTOMERGE, &ReservedMeta::Currentness.key(key), &marker),
             ],
         )
         .await?;
@@ -304,7 +286,7 @@ pub async fn replace_local<T: CrdtModel>(key: &[u8], value: &T) -> Result<()> {
             &[
                 (COL_SNAPSHOT, key, &snapshot),
                 (COL_AUTOMERGE, key, &doc),
-                (COL_AUTOMERGE, &automerge_marker_key(key), &marker),
+                (COL_AUTOMERGE, &ReservedMeta::Currentness.key(key), &marker),
             ],
         )
         .await?;
@@ -496,7 +478,7 @@ enum RowState {
 /// Hashes the snapshot but never decodes it, so a caller that needs no value
 /// (the publish fold's concurrency check) pays nothing for one.
 async fn load_row_state<T: CrdtModel>(table: &Table, key: &[u8]) -> Result<RowState> {
-    let marker_key = automerge_marker_key(key);
+    let marker_key = ReservedMeta::Currentness.key(key);
     let (snapshot, mut doc, stored_marker) = try_join!(
         table.load_opt(COL_SNAPSHOT, key),
         table.load_opt(COL_AUTOMERGE, key),
@@ -546,7 +528,7 @@ async fn reconcile_row_doc<T: CrdtModel>(
             &[],
             &[
                 (COL_AUTOMERGE, key, &doc_bytes),
-                (COL_AUTOMERGE, &automerge_marker_key(key), &marker),
+                (COL_AUTOMERGE, &ReservedMeta::Currentness.key(key), &marker),
             ],
         )
         .await?;
@@ -579,7 +561,7 @@ async fn store_merged_row<T: CrdtModel>(
             &[
                 (COL_SNAPSHOT, key, &snapshot),
                 (COL_AUTOMERGE, key, doc),
-                (COL_AUTOMERGE, &automerge_marker_key(key), &marker),
+                (COL_AUTOMERGE, &ReservedMeta::Currentness.key(key), &marker),
             ],
         )
         .await?;
@@ -729,7 +711,7 @@ async fn store_merged_state<T: CrdtModel>(key: &[u8], doc: &[u8], value: &T) -> 
             &[
                 (COL_SNAPSHOT, key, &snapshot),
                 (COL_AUTOMERGE, key, doc),
-                (COL_AUTOMERGE, &automerge_marker_key(key), &marker),
+                (COL_AUTOMERGE, &ReservedMeta::Currentness.key(key), &marker),
             ],
         )
         .await?;

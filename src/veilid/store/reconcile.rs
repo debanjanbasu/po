@@ -3,7 +3,6 @@
 
 use anyhow::{Error as AnyhowError, Result, anyhow};
 use autosurgeon::Reconcile;
-use bytes::Bytes;
 use dioxus::logger::tracing::debug;
 use thiserror::Error;
 use veilid_core::{KeyPair, RecordKey, SharedSecret};

@@ -32,7 +32,7 @@ pub(in crate::user) async fn prepare_pull(
         return None;
     }
     let result: Result<IdentityContext> = try {
-        let identity = IdentityContext::for_user(&ctx.username).await?;
+        let identity = IdentityContext::for_user(&ctx.username)?;
         if identity.user.account_id() != ctx.account_id.as_ref()
             || identity.user.dht_key() != ctx.dht_key.as_ref()
         {

@@ -3,7 +3,6 @@
 use std::io::Cursor;
 
 use anyhow::{Error, Result};
-use bytes::Bytes;
 use image::{ExtendedColorType, Luma, codecs::webp::WebPEncoder};
 use qrcode::QrCode;
 

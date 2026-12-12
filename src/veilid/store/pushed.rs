@@ -13,7 +13,7 @@
 //! every load matches on it; any other changed subkey keeps its network read.
 
 use anyhow::Result;
-use bytes::Bytes;
+use veilid_core::bytes::Bytes;
 use veilid_core::{RecordKey, SharedSecret, ValueData, VeilidValueChange};
 
 use super::{StoreMode, decode_with_mode, mode::load_opt_with_mode};
@@ -30,10 +30,9 @@ pub struct PushedValue {
 /// Pulls the delivered value out of a change, if it carries one.
 ///
 /// `None` for the two value-less shapes, which keep their network read:
-/// a coalesced merge (`change_dispatcher::merge_pending_change` unions several
-/// subkeys' ranges, so no single subkey's bytes apply any more) and core's hint
-/// path (`report_value_change_hint`), which reports a changed range without a
-/// value.
+/// core's hint path (`report_value_change_hint`), which reports a changed
+/// range without a value, and a multi-subkey change whose delivered value
+/// belongs to only the first subkey.
 #[must_use]
 pub fn pushed_value(change: &VeilidValueChange) -> Option<PushedValue> {
     Some(PushedValue {

@@ -1,10 +1,17 @@
-//! Outbound signal sending: receiver-targeted preparation, direct sends, and
-//! broadcast/excluding fan-out over the remote-route cache.
+//! Outbound signal sending: sender-proof preparation, one fresh DHT
+//! route resolve per attempt, concurrent send over the imported routes,
+//! and release of those imports when the attempt ends.
+//!
+//! There is no remote-route cache: every attempt re-reads the peer's
+//! route subkey from DHT and imports the blobs it finds, so a peer that
+//! restarted and republished is reached on the next send without any
+//! expiry/eviction machinery. Durable signals get one re-resolve +
+//! re-send; presence signals stay single-shot.
 
 use std::{sync::Arc, time::Duration};
 
 use anyhow::{Result, bail};
-use dioxus::logger::tracing::{debug, warn};
+use dioxus::logger::tracing::warn;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use veilid_core::{KeyPair, RecordKey, RouteId, RoutingContext, Target};
 
@@ -12,11 +19,12 @@ use crate::{
     chat::signal::PeerSignal,
     config,
     helpers::async_utils::timeout,
+    storage::background_errors::report_nonfatal,
     user::ctx::UserCtx,
     veilid::core::{get_veilid_api, parse_record_key},
 };
 
-use super::routes_remote::{evict_routes_for_identity, resolve_peer_routes};
+use super::routes_dht::load_routes_from_dht;
 
 async fn prepare_outbound_signal_for_sender(
     signal: &PeerSignal,
@@ -43,7 +51,8 @@ pub async fn prepare_signal_bytes(signal: &PeerSignal) -> Option<Arc<Vec<u8>>> {
         );
         return None;
     };
-    let Some(keypair) = ctx.keypair.as_ref() else {
+    let keypair_owned = ctx.keypair();
+    let Some(keypair) = keypair_owned.as_ref() else {
         warn!(
             "Cannot send {} signal without a local keypair",
             signal.kind_name(),
@@ -89,8 +98,60 @@ pub async fn send_signal_as(
     send_prepared_signal(identity_key, message, None, signal.is_durable()).await
 }
 
+/// Resolves `identity_key`'s current route entries from DHT, imports the
+/// blobs (skipping `exclude_device`), sends to all of them concurrently,
+/// and releases the imports. Returns whether any route accepted the send.
+async fn resolve_import_and_send(
+    rc: &Arc<RoutingContext>,
+    identity_key: &str,
+    message: &Arc<Vec<u8>>,
+    exclude_device: Option<&str>,
+) -> bool {
+    let entries = match load_routes_from_dht(identity_key).await {
+        Ok(entries) => entries,
+        Err(e) => {
+            warn!("Route lookup failed for {identity_key}: {e:#}");
+            return false;
+        }
+    };
+    let Ok(api) = get_veilid_api().await else {
+        return false;
+    };
+    let mut route_ids = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if exclude_device == Some(entry.device_id.as_ref()) {
+            continue;
+        }
+        match api.import_remote_private_route(entry.blob) {
+            Ok(route_id) => route_ids.push(route_id),
+            Err(e) => report_nonfatal(
+                "chat.signal.routes",
+                "Failed to import remote private route (stale or corrupt blob)",
+                e,
+            ),
+        }
+    }
+    if route_ids.is_empty() {
+        warn!("Signal undeliverable: no live routes for {identity_key}");
+        return false;
+    }
+    let delivered = send_over_routes(rc, &route_ids, message).await;
+    for route_id in route_ids {
+        if let Err(e) = api.release_private_route(route_id) {
+            report_nonfatal(
+                "chat.signal.routes",
+                "Failed to release imported private route (may leak until expiry)",
+                e,
+            );
+        }
+    }
+    delivered
+}
+
 /// Sends a prepared signal while skipping one device's route — `Some` for
 /// same-account sync nudges so the sending device does not signal itself.
+/// `retryable` (durable signals) earns one re-resolve + re-send after a
+/// fully failed attempt; presence signals stay single-shot.
 pub(in crate::chat::signal) async fn send_prepared_signal(
     identity_key: &str,
     message: Arc<Vec<u8>>,
@@ -103,72 +164,51 @@ pub(in crate::chat::signal) async fn send_prepared_signal(
     let Ok(rc) = api.routing_context() else {
         return false;
     };
-    let identity_key: Arc<str> = Arc::from(identity_key);
     let rc = Arc::new(rc);
-
-    // A peer that restarted without republishing keeps being re-imported from
-    // a fresh-but-dead blob for CACHE_TTL_MS, so one failed fan-out is not
-    // proof the peer is gone. Durable signals get a single re-resolve (the
-    // cache was just evicted) and re-send; presence signals do not, because a
-    // replay would resurrect an indicator the peer already cleared.
     let mut remaining_attempts = if retryable { 2 } else { 1 };
     loop {
         remaining_attempts -= 1;
-        let routes = resolve_peer_routes(identity_key.as_ref(), exclude_device).await;
-        if routes.is_empty() {
-            // Exclusion can leave no target without making the cached routes stale.
-            debug!("Signal undeliverable: no live routes for {identity_key}");
-            return false;
-        }
-        if send_over_routes(&identity_key, &rc, routes, &message).await {
+        if resolve_import_and_send(&rc, identity_key, &message, exclude_device).await {
             return true;
         }
-        // All routes failed — evict cache so next attempt re-resolves from DHT.
-        evict_routes_for_identity(identity_key.as_ref()).await;
         if remaining_attempts == 0 {
             return false;
         }
     }
 }
 
-/// Sends `message` to every resolved route, concurrently, and returns whether
-/// at least one route accepted it.
+/// Sends `message` to every route, concurrently, and returns whether at
+/// least one route accepted it.
 async fn send_over_routes(
-    identity_key: &Arc<str>,
     rc: &Arc<RoutingContext>,
-    routes: Vec<RouteId>,
+    routes: &[RouteId],
     message: &Arc<Vec<u8>>,
 ) -> bool {
     let send_timeout = Duration::from_millis(config::route::SEND_TIMEOUT_MS);
-    // Unbounded across routes: every route gets its own send with its own
-    // per-route timeout, so the fan-out costs one round trip, not
-    // `ceil(routes / budget)` waves of them.
     let mut sends = FuturesUnordered::new();
     for route_id in routes {
-        let identity_key = Arc::clone(identity_key);
+        let route_id = route_id.clone();
         let message = Arc::clone(message);
         let rc = Arc::clone(rc);
         sends.push(async move {
-            let target = Target::RouteId(route_id);
             match timeout(
                 send_timeout,
-                rc.app_message(target, message.as_ref().clone()),
+                rc.app_message(Target::RouteId(route_id), message.as_ref().clone()),
             )
             .await
             {
                 Ok(Ok(())) => true,
                 Ok(Err(e)) => {
-                    warn!("Route send failed for {identity_key}: {e}");
+                    warn!("Route send failed: {e}");
                     false
                 }
                 Err(_) => {
-                    warn!("Route send timed out for {identity_key}");
+                    warn!("Route send timed out");
                     false
                 }
             }
         });
     }
-
     let mut any_ok = false;
     while let Some(delivered) = sends.next().await {
         any_ok |= delivered;

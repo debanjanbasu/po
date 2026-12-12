@@ -157,7 +157,7 @@ pub async fn handle_conversation_invite(
     };
 
     let known_contact = session_ctx.has_identity()
-        && session_ctx.keypair.is_some()
+        && session_ctx.keypair().is_some()
         && is_known_contact(&session_ctx, &inviter_key.to_string()).await;
     {
         let _lock = pending_invite_lock(&session_ctx).await;

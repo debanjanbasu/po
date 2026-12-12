@@ -21,8 +21,8 @@ use crate::{
         account_table::{account_row_key, account_rows_in_column},
         schema_version::{SchemaVersionError, unpack_versioned},
         store_trait::{
-            COL_AUTOMERGE, COL_SNAPSHOT, DUAL_FORMAT_TABLE_COLS, ReservedMeta,
-            automerge_marker_key, delete_row, notify_model_changed, reconcile_snapshot_sidecar,
+            COL_AUTOMERGE, COL_SNAPSHOT, DUAL_FORMAT_TABLE_COLS, ReservedMeta, delete_row,
+            notify_model_changed, reconcile_snapshot_sidecar,
         },
     },
     user::ctx::UserCtx,
@@ -736,7 +736,7 @@ pub async fn import_all_raw(
         stores.push((COL_AUTOMERGE, index_key.clone(), doc.as_slice()));
         stores.push((
             COL_AUTOMERGE,
-            automerge_marker_key(&index_key),
+            ReservedMeta::Currentness.key(&index_key),
             marker.as_slice(),
         ));
         stores.push((COL_SNAPSHOT, index_key, snapshot));

@@ -1,10 +1,15 @@
-//! Dead-letter queue actions: retry/dismiss individual or all ops, with
-//! arbitration against newer dedup owners on stale retries.
+//! Dead-letter queue actions: retry/dismiss individual or all ops.
+//!
+//! Per-op retry/dismiss stay as thin wrappers (the activity timeline and
+//! AI dispatch call them by id): retry re-enqueues the row — resetting its
+//! budget and, for feed ops, unioning the displaced siblings' message IDs —
+//! and dismiss deletes the row. There is no ownership arbitration: a retry
+//! squashes whatever pending row currently holds the dedup key, in the same
+//! atomic batch, exactly like a fresh `enqueue`.
 
-use std::{collections::HashMap, future::Future, iter, sync::Arc};
+use std::iter;
 
-use anyhow::{Result, anyhow};
-use tokio::sync::oneshot;
+use anyhow::Result;
 
 use crate::{
     chat::{feed::MessageStatus, mark_delivery_status},
@@ -12,7 +17,6 @@ use crate::{
     helpers::concurrency::map_concurrent,
     models::pending_operation::{OpType, PendingOperation},
     nonfatal,
-    session::epoch::spawn_session_detached,
     storage::{
         background_errors::{clear_op_errors, report_nonfatal},
         sync_status::refresh_sync_status,
@@ -24,41 +28,8 @@ use crate::{
 use super::{
     COL_DEAD_LETTER, COL_PENDING, dedup_key_for, delete_row_or_mark_cleanup,
     flow::{complete_locked, merged_feed_payload, removed_queue_rows},
-    indexes, list_dead_letter, load_op_opt, load_ops_by_ids, lock_related_dedup_keys,
-    related_dead_letters, store_op_replacing, with_indexes_mut,
+    list_dead_letter, load_all_rows, load_op_opt, lock_related_dedup_keys, store_op_replacing,
 };
-
-/// Arbitration happens only after every owner read succeeds. DLQ rows win
-/// sequence ties, matching startup rebuild.
-async fn resolve_ownership_conflict(
-    op: &PendingOperation,
-    pending_owner: Option<&PendingOperation>,
-    dead_letters: &[PendingOperation],
-) -> Result<bool> {
-    if pending_owner.is_some_and(|owner| owner.id == op.id) {
-        delete_row_or_mark_cleanup(
-            COL_DEAD_LETTER,
-            op,
-            "Stored durable dead-letter cleanup marker for an already retried op",
-            "Failed to durably clean dead-letter residue for an already retried op",
-        )
-        .await?;
-        with_indexes_mut(|idx| idx.remove_dead_letter(op.id, Some(op))).await;
-        clear_op_errors(op.id);
-        return Ok(true);
-    }
-
-    if pending_owner.is_some_and(|owner| owner.sequence_number > op.sequence_number)
-        || dead_letters
-            .iter()
-            .any(|owner| (owner.sequence_number, owner.id) > (op.sequence_number, op.id))
-    {
-        complete_locked(op).await?;
-        clear_op_errors(op.id);
-        return Ok(true);
-    }
-    Ok(false)
-}
 
 async fn mark_retried_feed_messages(op: &PendingOperation) -> Result<()> {
     if op.op_type == OpType::ConvFeedSync
@@ -88,102 +59,56 @@ async fn mark_retried_feed_messages(op: &PendingOperation) -> Result<()> {
     }
     Ok(())
 }
-async fn related_dead_letters_from_snapshot(
-    op: &PendingOperation,
-    snapshot: &HashMap<u64, PendingOperation>,
-) -> Result<Vec<PendingOperation>> {
-    let ids = indexes()
-        .read()
-        .await
-        .dead_letter_ids_for_dedup(&dedup_key_for(op));
-    let mut rows: HashMap<_, _> = ids
-        .iter()
-        .filter_map(|id| snapshot.get(id).cloned().map(|row| (*id, row)))
-        .collect();
-    let missing: Vec<_> = ids
-        .iter()
-        .copied()
-        .filter(|id| !rows.contains_key(id))
-        .collect();
-    rows.extend(
-        load_ops_by_ids(&missing, COL_DEAD_LETTER)
-            .await?
-            .into_iter()
-            .map(|row| (row.id, row)),
-    );
-    Ok(ids.into_iter().filter_map(|id| rows.remove(&id)).collect())
-}
 
 async fn retry_from_dead_letter_inner(
     id: u64,
     refresh_status: bool,
     notify_queue: bool,
-    dead_letter_snapshot: Option<Arc<HashMap<u64, PendingOperation>>>,
 ) -> Result<bool> {
     let mut retried = false;
-    let initial_opt = match dead_letter_snapshot
-        .as_ref()
-        .and_then(|s| s.get(&id).cloned())
-    {
-        Some(op) => Some(op),
-        None => load_op_opt(COL_DEAD_LETTER, id).await?,
-    };
-    if let Some(initial) = initial_opt {
+    if let Some(initial) = load_op_opt(COL_DEAD_LETTER, id).await? {
         let guards = lock_related_dedup_keys(&initial, None).await;
-        let Some(mut op) = load_op_opt(COL_DEAD_LETTER, id).await? else {
-            return Ok(false);
-        };
-        let dedup_key = dedup_key_for(&op);
-        let owner_id = indexes().read().await.pending_id_for_dedup(&dedup_key);
-        let pending_owner = if let Some(owner_id) = owner_id {
-            load_op_opt(COL_PENDING, owner_id).await?
-        } else {
-            None
-        };
-        let dead_letters = if let Some(snapshot) = &dead_letter_snapshot {
-            related_dead_letters_from_snapshot(&op, snapshot).await?
-        } else {
-            related_dead_letters(&op).await?
-        };
-        let merged_payload = if op.op_type == OpType::ConvFeedSync {
-            let payload = merged_feed_payload(&op, pending_owner.iter().chain(&dead_letters))?;
-            Some(payload)
-        } else {
-            None
-        };
-        if resolve_ownership_conflict(&op, pending_owner.as_ref(), &dead_letters).await? {
+        if let Some(mut op) = load_op_opt(COL_DEAD_LETTER, id).await? {
+            let (pending, dead_letter) = load_all_rows().await?;
+            let key = dedup_key_for(&op);
+            let pending_owner = pending
+                .iter()
+                .filter(|row| dedup_key_for(row) == key)
+                .max_by_key(|row| (row.sequence_number, row.id));
+            let dead_siblings: Vec<&PendingOperation> = dead_letter
+                .iter()
+                .filter(|row| dedup_key_for(row) == key)
+                .collect();
+
+            if op.op_type == OpType::ConvFeedSync {
+                let payload = merged_feed_payload(
+                    &op,
+                    pending_owner
+                        .into_iter()
+                        .chain(dead_siblings.iter().copied()),
+                )?;
+                op.payload = payload;
+            }
+            let removed = removed_queue_rows(
+                iter::once(id)
+                    .chain(pending_owner.map(|owner| owner.id))
+                    .chain(dead_siblings.iter().map(|old| old.id)),
+            );
+
+            op.attempts = 0;
+            op.last_error.clear();
+            op.scheduled_at = 0;
+            store_op_replacing(COL_PENDING, &op, &removed).await?;
+            retried = true;
             drop(guards);
-            if refresh_status {
-                refresh_sync_status().await;
+            for &(column, old_id) in &removed {
+                if column == COL_DEAD_LETTER {
+                    clear_op_errors(old_id);
+                }
             }
-            return Ok(false);
+            mark_retried_feed_messages(&op).await?;
         }
-        if let Some(payload) = merged_payload {
-            op.payload = payload;
-        }
-        let removed = removed_queue_rows(
-            iter::once(id)
-                .chain(owner_id)
-                .chain(dead_letters.iter().map(|old| old.id)),
-        );
-
-        op.attempts = 0;
-        op.last_error.clear();
-        op.scheduled_at = 0;
-        store_op_replacing(COL_PENDING, &op, &removed).await?;
-
-        with_indexes_mut(|idx| idx.replace_pending(&op, &removed)).await;
-        retried = true;
-        drop(guards);
-        for &(column, old_id) in &removed {
-            if column == COL_DEAD_LETTER {
-                clear_op_errors(old_id);
-            }
-        }
-
-        mark_retried_feed_messages(&op).await?;
     }
-
     if refresh_status {
         refresh_sync_status().await;
     }
@@ -194,7 +119,7 @@ async fn retry_from_dead_letter_inner(
 }
 
 pub async fn retry_from_dead_letter(id: u64) -> Result<()> {
-    retry_from_dead_letter_inner(id, true, true, None)
+    retry_from_dead_letter_inner(id, true, true)
         .await
         .map(|_| ())
 }
@@ -223,8 +148,8 @@ async fn retry_all_dead_letters_inner() -> Result<u32> {
     );
     let had_ids = !ids.is_empty();
     let retried = if had_ids {
-        bulk_dead_letter_op(ids, "Failed to retry dead-lettered op", move |id| {
-            retry_from_dead_letter_inner(id, false, false, Some(Arc::clone(&snapshot)))
+        bulk_dead_letter_op(ids, "Failed to retry dead-lettered op", |id| {
+            retry_from_dead_letter_inner(id, false, false)
         })
         .await
     } else {
@@ -239,23 +164,16 @@ async fn retry_all_dead_letters_inner() -> Result<u32> {
     Ok(retried)
 }
 
-/// Survives component unmount but is canceled when the active session changes.
-async fn run_bulk_session(future: impl Future<Output = Result<u32>> + 'static) -> Result<u32> {
-    let (sender, receiver) = oneshot::channel();
-    spawn_session_detached(async move {
-        let _ = sender.send(future.await);
-    });
-    receiver
-        .await
-        .map_err(|_| anyhow!("bulk dead-letter operation canceled with its session"))?
-}
-
 async fn dismiss_from_dead_letter_inner(id: u64, refresh_status: bool) -> Result<bool> {
     let mut dismissed = false;
     if let Some(initial) = load_op_opt(COL_DEAD_LETTER, id).await? {
         let guards = lock_related_dedup_keys(&initial, None).await;
         if let Some(op) = load_op_opt(COL_DEAD_LETTER, id).await? {
-            if indexes().read().await.pending.by_id.contains_key(&id) {
+            // A same-id pending row is a newer owner that happens to share
+            // the id space slot: dismissing the dead-letter residue must not
+            // delete it, so only the dead-letter row goes. Otherwise both
+            // lanes' residue is completed away together.
+            if load_op_opt(COL_PENDING, id).await?.is_some() {
                 delete_row_or_mark_cleanup(
                     COL_DEAD_LETTER,
                     &op,
@@ -263,7 +181,6 @@ async fn dismiss_from_dead_letter_inner(id: u64, refresh_status: bool) -> Result
                     "Failed to dismiss stale dead-letter residue",
                 )
                 .await?;
-                with_indexes_mut(|idx| idx.remove_dead_letter(id, Some(&op))).await;
             } else {
                 complete_locked(&op).await?;
             }
@@ -285,36 +202,33 @@ pub async fn dismiss_from_dead_letter(id: u64) -> Result<()> {
 /// Evicts the oldest dead-letter rows past [`config::sync::MAX_DEAD_LETTERS`].
 ///
 /// Called after a row is dead-lettered, so the lane cannot grow without bound:
-/// ids come from a monotonic counter, so the dead-letter index's id order is
-/// creation order and the oldest rows go first. Removal goes through the
-/// regular [dismiss] path — the same per-row arbitration, locking, row
-/// deletion and index update as a user pressing Dismiss — so there is only one
-/// way a dead-letter row leaves the queue. What that costs the user is spelled
-/// out on [`config::sync::MAX_DEAD_LETTERS`].
+/// ids come from a monotonic counter, so id order is creation order and the
+/// oldest rows go first. Removal goes through the regular dismiss path — the
+/// same per-row locking, row deletion and status refresh as a user pressing
+/// Dismiss — so there is only one way a dead-letter row leaves the queue.
+/// What that costs the user is spelled out on [`config::sync::MAX_DEAD_LETTERS`].
 ///
 /// Runs outside the dead-lettering caller's dedup locks: a victim usually has
 /// a different dedup key, and taking its locks while holding another op's
 /// would order two lock sets against each other.
-///
-/// [dismiss]: fn@dismiss_from_dead_letter
 pub(super) async fn evict_overflow_dead_letters() {
-    let victims: Vec<u64> = {
-        let idx = indexes().read().await;
-        let excess = idx
-            .dead_letter
-            .entries
-            .len()
-            .saturating_sub(config::sync::MAX_DEAD_LETTERS);
-        idx.dead_letter
-            .entries
-            .iter()
-            .copied()
-            .take(excess)
-            .collect()
+    let dead = match list_dead_letter().await {
+        Ok(rows) => rows,
+        Err(error) => {
+            report_nonfatal(
+                "sync.pending_ops",
+                "Failed to load dead-letter rows for overflow eviction",
+                error,
+            );
+            return;
+        }
     };
-    if victims.is_empty() {
+    // `list_dead_letter` is id-sorted, i.e. creation order.
+    let excess = dead.len().saturating_sub(config::sync::MAX_DEAD_LETTERS);
+    if excess == 0 {
         return;
     }
+    let victims: Vec<u64> = dead.iter().take(excess).map(|op| op.id).collect();
     let evicted = bulk_dead_letter_op(
         victims,
         "Failed to evict an over-cap dead-letter row",

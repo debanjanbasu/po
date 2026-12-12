@@ -6,7 +6,6 @@
 //! story for account deletion.
 
 use anyhow::{Error, Result};
-use bytes::Bytes;
 use futures_util::future::try_join_all;
 
 use crate::veilid::table_store::Table;

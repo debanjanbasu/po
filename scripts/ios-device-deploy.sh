@@ -57,13 +57,13 @@ if [ -n "${SKIP_INSTALL:-}" ]; then
   echo "==> SKIP_INSTALL=1 - skipping install, relaunching what's on the phone"
 else
   if [ -z "${APP:-}" ]; then
-    "$(dirname "$0")/fix-bundle-case.sh" "$BUILD_DIR"
+    "$(dirname "$0")/inject-icons.sh" "$BUILD_DIR"
     APP="$BUILD_DIR/po.app"
   fi
   [ -d "$APP" ] || { echo "ERROR: $APP not found - run the dx build first." >&2; exit 1; }
 
   # The launcher PNGs declared under CFBundleIcons in native/apple/Info.ios.plist
-  # were already copied into the bundle by fix-bundle-case.sh above (dx's
+  # were already copied into the bundle by inject-icons.sh above (dx's
   # `dx build` has no icon pipeline). Signing + install below runs after, so
   # xtool signs the icons in.
 

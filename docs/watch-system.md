@@ -1,15 +1,14 @@
 # DHT Watch System — Architecture
 
-**Owns:** `src/chat/watcher/`, `src/veilid/change_dispatcher.rs`, `src/user/watcher/`, `src/user/identity_watch.rs`
+**Owns:** `src/chat/watcher/`, `src/user/watcher/`, `src/user/watch_manager.rs`
 
 ## Overview
 
-The watch system subscribes to Veilid DHT `ValueChange` notifications for conversation SMPL records so remote changes merge push-first, with sibling-device nudges and an adaptive inspect poll as backstops. Watches are **session-owned**: every conversation in the `ConversationIndex` is watched from login to logout (capped at `config::chat::MAX_CONVERSATION_WATCHES`, most recently active first), regardless of which screen is open — a message arriving in a background conversation lands as a native `ValueChanged`, updates the local store, and bumps the index preview/unread. A single watch covers the whole SMPL record, and local processing uses one bounded change-dispatch stage:
+The watch system subscribes to Veilid DHT `ValueChange` notifications for conversation SMPL records so remote changes merge push-first, with sibling-device nudges as the accelerator. Watches are **session-owned**: every conversation in the `ConversationIndex` is watched from login to logout (capped at `config::chat::MAX_CONVERSATION_WATCHES`, most recently active first), regardless of which screen is open — a message arriving in a background conversation lands as a native `ValueChanged`, updates the local store, and bumps the index preview/unread. A single watch covers the whole SMPL record, and local processing routes each change directly:
 
-1. **Update ingress** — `UpdateIngress` (`veilid/core/updates.rs`) forwards each `ValueChange` directly to the change dispatcher.
-2. **Change dispatcher** — `DirtyChangeDispatcher` (`veilid/change_dispatcher.rs`) coalesces dirty keys in a bounded `CoalescedState` (capacity `CHANNEL_CAPACITY = 256`). New distinct keys that arrive at capacity cannot be queued individually; one overflow marker schedules forced recovery. If more keys overflow during a sweep, one follow-up sweep is queued. Each coalesced job is dispatched on its own task with no permit pool — the coalescing queue itself stays bounded, only the handler fan-out is unbounded.
+1. **Update ingress** — the Veilid callback in `veilid/core/updates.rs` captures a `SessionGuard` and, when the session is current, spawns `user::watcher::handle_dht_change` directly with the `(key, change)` pair. There is no coalescing dispatcher: each `ValueChange` is handled on its own task, and `handle_dht_change`'s watched-conversation / own-identity / child-feature checks are the single routing decision.
 
-The result is eventual recovery without blocking Veilid callback threads or introducing unbounded buffers.
+Missed pushes are recovered on network reattach (Veilid reconciles armed watches itself), at login/new-connection identity syncs, and via `SyncNudge` — there is no periodic inspect poll backstop.
 
 ## Tracking State
 
@@ -77,7 +76,7 @@ Cold hydration and archive backfill fan out with **unbounded** concurrency (`hel
 
 ### Head-first cold open
 
-Opening a conversation from a cold local cache now uses `hydrate_conversation_heads()` first:
+Opening a conversation from a cold local cache now uses the one hydration entry, `hydrate_conversation(..., HydrationScope::HeadsOnly, ...)`, first. The same entry with `HydrationScope::Full` serves pairing bulk hydration, catch-up discovery of indexed-but-locally-unknown conversations, and watcher re-discovery: a `ValueChange` for a locally unknown/key-less conversation hydrates it instead of dropping the change, and a failed login hydration leaves no persisted retry state — the next login/reconcile sweep or live change re-discovers the conversation the same way:
 
 1. load key ring / manifest / roster / current head pages
 2. save head state locally so the conversation can render immediately
@@ -109,19 +108,19 @@ The watch path re-checks session currency after awaited DHT work and before loca
 
 ## Identity Record Watch (session-pinned)
 
-Besides conversation records, the authenticated user's **identity record** carries one whole-record watch for the entire session, owned by `user/identity_watch.rs`:
+Besides conversation records, the authenticated user's **identity record** carries one whole-record watch for the entire session, owned by `user/watch_manager.rs` — the single `WatchManager` that also owns the child-record watches under one lifecycle lock, so identity and child arm/stop/teardown serialize through one path:
 
 - **Pinning**: `store::pin_record` keeps the identity record open with the session writer keypair until logout. Scoped `with_record*` operations borrow the pinned open, so sync-queue writes and the watch coexist without open/close races (Veilid watches die when their record closes).
-- **Lifecycle**: started after admission (`session/phase.rs`) and when the identity record is first created; re-established on network reattach (`veilid/core/updates.rs`) and on watch expiry; stopped on logout/account deletion under a `begin_teardown` guard held across epoch-advance → stop → session-clear, so a concurrent (re)start can never re-pin a logged-out identity.
-- **Subkey dispatch** (`user/watcher/::handle_identity_change`) is **scoped** (`ResyncScope`): profile/security/app-state hints → core-subkey resync only; a pointers (4) hint → core + child records + child-watch re-arm (child keys may have appeared/migrated); dict subkeys → dictionary-only sync (run even when core subkeys changed in the same coalesced event); routes (8) → evict that identity's cached imported routes; pairing beacon (9) → push to `REMOTE_BEACON` for live pairing status (no data resync). `count == 0` re-arms the watch; with an empty subkey set (watch death or unknown scope) it triggers a full resync — core + children + dict check.
-- **Value attribution**: Veilid attaches the delivered value to the *first* changed subkey only — and commits it to the local record store only for single-subkey changes. Coalesced multi-subkey hints are value-less and do **not** update the local cache, so handlers must force-read (network) the subkeys they act on.
+- **Lifecycle**: started after admission (`session/phase.rs`) and when the identity record is first created; re-established on network reattach (`veilid/core/updates.rs`) and on watch expiry; stopped on logout/account deletion via the single teardown path in `auth/lifecycle.rs` (`watch_manager::begin_teardown` guard held across epoch-advance → stop → session-clear), so a concurrent (re)start can never re-pin a logged-out identity.
+- **Subkey dispatch** (`user/watcher/::handle_identity_change`) is **scoped** (`ResyncScope`): profile/security/app-state hints → core-subkey resync only; a pointers (4) hint → core + child records + child-watch re-arm (child keys may have appeared/migrated); dict subkeys → dictionary-only sync (run even when core subkeys changed in the same event); routes (8) → evict that identity's cached imported routes; pairing beacon (9) → push to `REMOTE_BEACON` for live pairing status (no data resync). `count == 0` re-arms the watch; with an empty subkey set (watch death or unknown scope) it triggers a full resync — core + children + dict check.
+- **Value attribution**: Veilid attaches the delivered value to the *first* changed subkey only — and commits it to the local record store only for single-subkey changes. Multi-subkey changes are value-less and do **not** update the local cache, so handlers must force-read (network) the subkeys they act on.
 - **Pull freshness**: `user/record/::sync_with_policy` runs one `SyncGet` inspect over the core subkeys before its read rounds and force-reads exactly the `newer_online_subkeys()`; unchanged subkeys stay local cache reads. If the inspect fails, every read is forced — the inspect is an optimization, never a correctness gate. Child pulls (`pull_and_merge`) always read forced.
 
-Identity/child watches deliver profile, app-state, pairing, and dictionary changes push-style in the normal case. A separate session-scoped Tier-3 inspect poll in `src/user/inspect_poll.rs` compares network sequence numbers for the identity and watched child records to recover missed watch/nudge events; it runs every 15 seconds while push paths look unhealthy and uses a 60-second cadence after three ticks without a detected missed change (failed inspections also decay the fast cadence); a pending wait is cut short by the `sync::APP_ACTIVITY_CHANGED` foreground edge, so a tick a backgrounded or throttled platform delayed lands as soon as the app is active again. Veilid also renews watches and reconciles them on reattach.
+Identity/child watches deliver profile, app-state, pairing, and dictionary changes push-style. There is no periodic inspect poll: missed events are recovered on network reattach (Veilid reconciles armed watches itself), at login/new-connection identity syncs, and via `SyncNudge`.
 
 ## Child Record Watches (session-pinned)
 
-`src/user/child_watch.rs::sync()` watches each existing identity child pointer (TOTP, contacts, and conversation index). Pointer movement, removal, or invalid encoding removes the old pin/watch before reconciliation. Its `LIFECYCLE` mutex serializes reconciliation with logout/account teardown; teardown holds the guard across epoch advance, unpin, and session clear. Keys enter the tracked/inspect set only after pin succeeds; failed pins are retried on network reattach because Veilid cannot recover a watch it never received.
+`WatchManager::sync_children()` (`user/watch_manager.rs`) watches each existing identity child pointer (TOTP, contacts, and conversation index). Pointer movement, removal, or invalid encoding removes the old pin/watch before reconciliation. One lifecycle mutex serializes identity-watch and child-watch reconciliation with logout/account teardown; teardown holds the guard (`begin_teardown`) across epoch advance, unpin, and session clear. Keys enter the tracked set only after pin succeeds; failed pins are retried on network reattach because Veilid cannot recover a watch it never received.
 
 
 ## Direct Peer Signaling Integration
@@ -141,8 +140,7 @@ DHT watches remain the durable fallback when `app_message` delivery is missed.
 
 | File | Responsibility |
 |---|---|
-| `src/user/identity_watch.rs` | Session-owned identity record pin + whole-record watch lifecycle (start/stop/reestablish under one lifecycle lock) |
-| `src/user/inspect_poll.rs` | Adaptive Tier-3 identity/child-record inspect poll for missed push updates (15s fast / 60s slow) |
+| `src/user/watch_manager.rs` | Single owner of identity-record + child-record watches (pin/watch/start/stop/reestablish under one lifecycle lock; `sync_children` reconciles child pointers) |
 | `src/user/watcher/` | Identity `ValueChange` subkey dispatch (profile/dict/routes/pairing-beacon) |
 | `src/chat/manager.rs` | Session-owned watch registry (`ensure_watched`/`unwatch_conversation`/`cancel_all_watches`), open-conversation tracking, watch renewal |
 | `src/chat/record/catchup.rs` | Login watch arming + catch-up sweep (`arm_and_catch_up`), index-driven watch reconcile (`reconcile_watches`) |
@@ -151,4 +149,3 @@ DHT watches remain the durable fallback when `app_message` delivery is missed.
 | `src/chat/watcher/updates.rs` | Sub-module: owner subkey change loading (manifest, roster, key-ring updates) |
 | `src/chat/watcher/member.rs` | Sub-module: combined owner + member feed-meta/head-page mutation and archive backfill triggers |
 | `src/chat/record/hydration.rs` | Single-open head hydration, reusable background archive backfill with unbounded fan-out, malformed-key progress handling |
-| `src/veilid/change_dispatcher.rs` | `DirtyChangeDispatcher` + `CoalescedState` / `CoalescedJob`: bounded dirty-key coalescer and overflow-triggered conversation resync sweep |

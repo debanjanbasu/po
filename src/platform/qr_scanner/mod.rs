@@ -12,7 +12,6 @@ use crate::helpers::spawn_blocking;
 use crate::platform::native_call;
 #[cfg(any(target_os = "ios", target_os = "macos", target_os = "android"))]
 use crate::{platform::with_autorelease_pool, storage::background_errors::report_nonfatal};
-use bytes::Bytes;
 use image::load_from_memory;
 use rqrr::PreparedImage;
 #[cfg(target_os = "linux")]

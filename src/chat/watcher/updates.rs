@@ -5,7 +5,6 @@ use std::collections::HashMap;
 
 use anyhow::{Error, Result};
 use autosurgeon::Hydrate;
-use bytes::Bytes;
 use tokio::try_join;
 use veilid_core::{KeyPair, RecordKey, SharedSecret, ValueSubkeyRangeSet};
 

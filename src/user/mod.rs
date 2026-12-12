@@ -33,7 +33,6 @@
 //! constant domain key that encrypts/decrypts the user's Veilid `KeyPair`
 //! using AEAD — no build-time secret is involved.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, ensure};
 use veilid_core::CryptoSystem;
@@ -53,13 +52,10 @@ use crate::{
 
 mod auth;
 pub mod biometric;
-pub mod child_watch;
 pub mod ctx;
 pub mod identity_context;
 mod identity_doc;
 pub mod identity_layout;
-pub mod identity_watch;
-mod inspect_poll;
 mod model;
 mod pairing;
 pub mod pairing_beacon;
@@ -67,11 +63,11 @@ mod pairing_crypto;
 pub mod password;
 mod password_rotation;
 pub mod record;
-mod session_crypto;
 pub mod store;
 pub mod sync_models;
 pub mod sync_ops;
 pub mod validation;
+pub mod watch_manager;
 pub mod watcher;
 
 // Re-export model types so `crate::user::User` etc. still resolve.
@@ -85,9 +81,6 @@ pub use auth::{
     delete_current_account, hydrate_remembered_user, log_out, signup, stage_local_auth, update_dob,
     update_onboarding, update_security, verify_backup_keypair, verify_password,
 };
-// Cross-module: the peer-route paths (`chat::signal::routes`) report a
-// push-path failure to the inspect poll, which is otherwise private here.
-pub use inspect_poll::suspect_push_path;
 // Cross-module: backup restore re-encrypts the recovered keypair under the
 // fresh session secret (components/settings/snapshots).
 pub use pairing::{
@@ -97,24 +90,12 @@ pub use pairing_crypto::{
     PairingError, decrypt_pairing_payload, extract_pairing_payload, generate_pairing_payload,
 };
 pub use password::{change_password, verify_pin, verify_pin_for_account};
-pub use session_crypto::{
-    clear_session_crypto_if_matches, get_session_crypto, get_verified_session_crypto,
-    set_session_crypto,
-};
 pub use store::{load_guest_theme_opt, store_guest_theme};
 pub use sync_ops::dht_secret_for_username;
 
-static NEXT_ADMISSION_ID: AtomicU64 = AtomicU64::new(1);
-
-pub fn next_admission_id() -> u64 {
-    NEXT_ADMISSION_ID.fetch_add(1, Ordering::Relaxed)
-}
-
 pub fn clear_pending_admission_effects() {
-    auth::clear_pending_local_auth();
-    pairing::clear_pending_device_login();
+    auth::clear_staged_admission();
 }
-
 /// Applies staged admission effects (remember-me, pairing) for the user being admitted.
 ///
 /// Called from `complete_admission` BEFORE setting the `SESSION` signal to avoid
@@ -142,9 +123,7 @@ pub async fn apply_pending_admission_effects(user: &User, guard: &SessionGuard) 
 /// Must be called after admission effects are applied and the `SESSION`
 /// phase is `Authenticated` (services validate session state themselves):
 ///
-/// - adaptive inspect polling — tier-3 sync backstop catching changes the
-///   push paths (sibling nudges, DHT watches) miss on strict networks,
-/// - route publication and heartbeat, rooted with the other session services,
+/// - route publication, rooted with the other session services,
 /// - startup-resync latch + one identity watch/resync: watches only deliver
 ///   changes made while watching, so anything that happened while this
 ///   device was offline must be fetched explicitly; the resync also arms
@@ -169,15 +148,13 @@ pub fn start_session_services(paired: bool) {
         // Nested service tasks inherit the stable root scope, not the
         // authentication component that admission is about to unmount.
         publish_local_route();
-        start_route_heartbeat();
-        inspect_poll::start();
         nonfatal!(
-            "user.identity_watch",
+            "user.watch_manager",
             "Failed to start identity watch after admission",
-            identity_watch::start().await
+            watch_manager::start_identity().await
         );
         if paired {
-            child_watch::sync().await;
+            watch_manager::sync_children().await;
         } else {
             watcher::resync_identity().await;
         }
@@ -226,10 +203,6 @@ pub async fn mutate_user<R>(username: &str, f: impl FnOnce(&mut User) -> Result<
     let _guard = lock_store(username.as_bytes()).await;
     let mut user = require_user(username).await?;
     ensure!(!user.account_id().is_empty(), "Account ID is unavailable");
-    ensure!(
-        !store::is_cleanup_pending(user.account_id()).await?,
-        "Account is being deleted or replaced"
-    );
     let result = f(&mut user)?;
     store_user(&user).await?;
     mutate_authenticated_user(|active| {

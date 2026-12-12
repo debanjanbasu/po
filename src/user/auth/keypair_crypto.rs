@@ -6,9 +6,11 @@ use crate::{
         crypto_system, crypto_system_sync, derive_dht_secret_from_hash,
         derive_dht_secret_from_password,
     },
-    user::{EncryptedKeypair, NONCE_LEN, session_crypto::get_session_crypto},
+    session::phase::SESSION,
+    user::{EncryptedKeypair, NONCE_LEN},
 };
 use anyhow::{Result, anyhow, bail};
+use dioxus::prelude::ReadableExt;
 use std::str::{self, FromStr};
 use veilid_core::{KeyPair, Nonce, SharedSecret};
 use zeroize::Zeroizing;
@@ -76,9 +78,17 @@ pub async fn verify_backup_keypair(
     backup_nonce: &[u8],
     backup_ciphertext: &[u8],
 ) -> Result<()> {
-    let Some(session) = get_session_crypto(username) else {
+    let session = SESSION.peek();
+    let Some(session_user) = session.user().filter(|u| u.username() == username) else {
         bail!("No active session to verify backup against");
     };
+    let (Some(keypair), Some(secret)) = (
+        session_user.runtime.keypair.clone(),
+        session_user.runtime.dht_secret.clone(),
+    ) else {
+        bail!("No active session to verify backup against");
+    };
+    drop(session);
 
     let decrypted_keypair = if let Ok(kp) =
         decrypt_keypair_with_secret(backup_ciphertext, backup_nonce, &session.dht_secret)
@@ -91,7 +101,7 @@ pub async fn verify_backup_keypair(
             .map_err(|_| anyhow!("Backup keypair could not be decrypted"))?
     };
 
-    if decrypted_keypair != session.keypair {
+    if decrypted_keypair != keypair {
         bail!("Backup keypair does not match this account");
     }
     Ok(())

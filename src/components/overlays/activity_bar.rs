@@ -20,8 +20,7 @@ use crate::{
 };
 use dioxus::prelude::*;
 
-use super::window_chrome::{DESKTOP_BAND, WINDOW_FULLSCREEN};
-use super::{Overlay, open_overlay};
+use super::ACTIVITY_MODAL_OPEN;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct ActivitySummary {
@@ -239,12 +238,6 @@ pub const TOP_STRIP_PADDING: &str = "top-strip-padding";
 
 /// The app's status controls: the theme cycle and the activity button with
 /// its network icon and badge.
-///
-/// The desktop band carries them at its right end, so the top-right corner
-/// belongs to the window's furniture rather than to a strip floating over the
-/// page; everywhere else they float in the top strip as before. One
-/// component, two homes — the band and the strip can never disagree about
-/// what the status says.
 #[component]
 pub(super) fn StatusControls() -> Element {
     let summary = use_memo(read_activity_summary);
@@ -308,7 +301,7 @@ pub(super) fn StatusControls() -> Element {
                 class: "flex items-center gap-2 bg-base-200/80 backdrop-blur-sm rounded-full px-3 py-1 shadow-sm cursor-pointer border border-base-300",
                 title: summary.tooltip,
                 "aria-label": "{activity_label}",
-                onclick: move |_| open_overlay(Overlay::Activity),
+                onclick: move |_| *ACTIVITY_MODAL_OPEN.write() = true,
 
                 {network_icon}
 
@@ -372,15 +365,6 @@ pub fn ActivityBar() -> Element {
     // rail insets, live in `overrides.css` (`.activity-bar`,
     // `.activity-bar-banner`) — project geometry, not reusable utilities.
     //
-    // On desktop the controls live in the window band instead (see
-    // `window_chrome`), so the strip keeps only the banner there — unless the
-    // window is in full screen, where the band is folded away and the
-    // controls come back here, so the status is never unreachable.
-    //
-    // Read through a memo so the strip re-renders when the window's
-    // full-screen state changes.
-    let fullscreen = use_memo(move || *WINDOW_FULLSCREEN.read());
-    let in_band = DESKTOP_BAND && !fullscreen();
     rsx! {
         div {
             class: "activity-bar fixed z-50 flex items-center justify-end gap-2 pointer-events-none",
@@ -392,10 +376,8 @@ pub fn ActivityBar() -> Element {
                     }
                 }
             }
-            if !in_band {
-                div { class: "flex shrink-0 items-center gap-1 pointer-events-auto",
-                    StatusControls {}
-                }
+            div { class: "flex shrink-0 items-center gap-1 pointer-events-auto",
+                StatusControls {}
             }
         }
     }

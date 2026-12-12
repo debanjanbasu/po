@@ -104,7 +104,7 @@ pub(super) async fn resync_with_scope(scope: ResyncScope) -> bool {
                 // (re)arm the child record watches so future changes on
                 // those records arrive push-style.
                 if guard.is_current() {
-                    user::child_watch::sync().await;
+                    user::watch_manager::sync_children().await;
                 }
             }
 

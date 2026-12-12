@@ -14,7 +14,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use bytes::Bytes;
+use veilid_core::bytes::Bytes;
 use zstd::{
     bulk::{Compressor, Decompressor},
     stream::read::Decoder,

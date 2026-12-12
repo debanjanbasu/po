@@ -105,15 +105,15 @@ never set for a distributed build, whose accessors compile to no-ops.
 ```bash
 # macOS (Apple Silicon)
 ~/.cargo/bin/dx build --release --platform macos
-./scripts/fix-bundle-case.sh target/dx/po/release/macos # inject the Dock icon dx build skips
+./scripts/inject-icons.sh target/dx/po/release/macos # inject the Dock icon dx build skips
 
 # iOS/iPadOS
 ~/.cargo/bin/dx build --release --platform ios
-./scripts/fix-bundle-case.sh target/dx/po/release/ios # inject the launcher icons dx build skips
+./scripts/inject-icons.sh target/dx/po/release/ios # inject the launcher icons dx build skips
 
 # Android (generic aarch64)
 ~/.cargo/bin/dx build --release --platform android
-./scripts/android-launcher-icons.sh target/dx/po/release/android # dx ships default icons; swap in ours + regradle
+./scripts/inject-icons.sh target/dx/po/release/android # dx ships default icons; swap in ours + regradle
 
 # Linux/Windows: x86-64-v3 and ARM64 (generic Linux / Oryon Windows)
 ~/.cargo/bin/dx build --release --platform linux
@@ -295,13 +295,13 @@ node scripts/gen-icons.ts   # requires Node's built-in TypeScript type stripping
 |---|---|
 | `assets/logo.svg` | in-app logo, web/app SVG favicon, landing hero |
 | `assets/favicon.ico` | web fallback favicon (16/32/48) |
-| `assets/icons/ios/AppIcon*.png` | iOS launcher icons — `CFBundleIcons` in `native/apple/Info.ios.plist`; copied into the `.app` by `scripts/fix-bundle-case.sh` |
-| `assets/icons/icon.icns` | macOS Dock icon — `CFBundleIconFile` in `native/apple/Info.macos.plist`; copied into the bundle by `scripts/fix-bundle-case.sh` |
-| `assets/icons/android/*.xml` | Android adaptive-icon drawables — injected by `scripts/android-launcher-icons.sh` |
+| `assets/icons/ios/AppIcon*.png` | iOS launcher icons — `CFBundleIcons` in `native/apple/Info.ios.plist`; copied into the `.app` by `scripts/inject-icons.sh` |
+| `assets/icons/icon.icns` | macOS Dock icon — `CFBundleIconFile` in `native/apple/Info.macos.plist`; copied into the bundle by `scripts/inject-icons.sh` |
+| `assets/icons/android/*.xml` | Android adaptive-icon drawables — injected by `scripts/inject-icons.sh` |
 | `landing/public/{logo.svg,favicon.ico,apple-touch-icon.png}` | landing site |
 
 `[application] name = "po"` in `Dioxus.toml` makes `dx build` emit `po.app`
-directly; `scripts/fix-bundle-case.sh` only injects the declared Apple icons,
+directly; `scripts/inject-icons.sh` only injects the declared icons,
 and `scripts/ios-device-deploy.sh` invokes it before signing and installing. The copy
 steps exist because the locked `dx` revision (`Cargo.lock`) has no icon pipeline
 for iOS/macOS/Android (`[bundle].icon` only affects `dx bundle`).
@@ -437,8 +437,7 @@ This is the single catalog of process state and ownership. `GlobalSignal`s must 
 | `CrdtModel::revision_signal()` | `src/storage/store_trait/mod.rs` | Per-model `GlobalSignal<u64>` revision notifications after successful local commits |
 | `SNAPSHOT_REVISION` | `src/storage/snapshots/mod.rs` | Invalidates snapshot-history resources |
 | `DEEP_LINK_TOAST` | `src/components/overlays/deep_link_toast.rs` | Deep-link toast state |
-| `SHOW_ACTIVITY_MODAL` | `src/components/overlays/mod.rs` | Overlay-local UI signal |
-| `WINDOW_FULLSCREEN` | `src/components/overlays/window_chrome.rs` | Window's full-screen state, mirrored for the page's chrome |
+| `ACTIVITY_MODAL_OPEN` | `src/components/overlays/mod.rs` | Overlay-local UI signal |
 | `SYNC_STATUS`, `PENDING_OPS_REVISION`, `TRAINING_STATUS`, `UPGRADE_STATUS`, `HYDRATION_STATUS`, `PAIRING_SYNC_STATUS`, `BACKGROUND_ERRORS` | `src/storage/mod.rs`, `src/storage/background_errors.rs` | Operational status signals plus the monotonic queue-content revision |
 | `NEXT_UPGRADE_STATUS_RUN` | `src/storage/mod.rs` | Allocates owner IDs for progress cleanup |
 | `CONV_MANAGER`, `WATCH_LOCKS` | `src/chat/manager.rs` | Process-local watch lifecycle manager and per-conversation watch locks; not `GlobalSignal`s |
@@ -446,19 +445,18 @@ This is the single catalog of process state and ownership. `GlobalSignal`s must 
 | `CACHES` | `src/chat/storage/crud.rs` | Account-scoped in-memory `LocalConversation` cache |
 | `PENDING_INVITES`, `DEFERRED_PENDING_INVITES` | `src/chat/invite/types.rs` | Pending conversation invites signal and pre-runtime deferred invite queue |
 | `SENDER_IDENTITY_CACHE` | `src/chat/signal/dispatch.rs` | Cached public-key-to-identity-record derivations for incoming signals |
-| `src/user/identity_watch.rs::LIFECYCLE` | `src/user/identity_watch.rs` | Serializes session-pinned identity record watch start/stop/reattach with teardown |
-| `src/user/child_watch.rs::LIFECYCLE`, `src/user/child_watch.rs::WATCHED` | `src/user/child_watch.rs` | Serializes child-watch reconciliation with teardown and tracks pinned child record keys |
+| `src/user/watch_manager.rs::LIFECYCLE`, `::WATCHED` | `src/user/watch_manager.rs` | Single lifecycle lock serializing identity + child record watch start/stop/reattach with teardown; pinned child record keys |
 | `INITIAL_RESYNC_OK`, `HYDRATION_BURST` | `src/user/watcher/burst.rs` | Tracks initial identity resync completion and short-lived post-login hydration burst window |
 | `ACTIVE_SHARE`, `REMOTE_BEACON` | `src/user/pairing_beacon.rs` | Active QR pairing share state and remote pairing-progress beacon signals |
 | `IDENTITY_SYNC_LOCKS` | `src/user/password_rotation.rs` | Per-account locks serializing password rotation and identity re-encryption |
-| `LOCAL_ROUTE`, `ROUTE_CACHE` | `src/chat/signal/*` | Route publish/cache state |
+| `LOCAL_ROUTE_ID` | `src/chat/signal/routes/mod.rs` | Own private-route id; peer routes are resolved fresh from the DHT per send (no route cache) |
 | `SYNC_QUEUE`, `IS_PROCESSING`, `DELETED_ACCOUNT_TOMBSTONES` | `src/sync/queue/` | Queue runtime and stale-dispatch gate |
-| Pending-op indexes + sequence | `src/sync/pending_ops/mod.rs` | Durable deduplication and monotonic sequence |
-| Veilid API/update/dispatcher statics | `src/veilid/core/*`, `src/veilid/change_dispatcher.rs` | API lifecycle and dirty-key dispatch |
+| Pending-op durable rows + sequence | `src/sync/pending_ops/mod.rs` | TableDB rows are the only queue state, scan-filtered per drain; monotonic sequence counter |
+| Veilid API/update statics | `src/veilid/core/*` | API lifecycle; `ValueChange` routed directly to `user::watcher` |
 | `STORE_LOCKS` / `RECORD_LOCKS` | `src/helpers/store_lock.rs`, `src/veilid/store/lifecycle.rs` | Per-key local RMW and Veilid record lifecycle locks |
 | Compression registry/pools/coordination | `src/compression/*` | Dictionary registry, readiness/update coordination, codec pools, recompression |
 | `COLLECTOR_GENERATION` | `src/compression/samples.rs` | Fences sample-flush restoration after reset/account switch |
-| Session epoch + crypto cache | `src/session/epoch.rs`, `src/user/session_crypto.rs` | Session guard API and per-user crypto cache |
+| Session epoch guard | `src/session/epoch.rs` | `SessionGuard` API; session crypto lives only in the `SESSION` user's runtime fields |
 | `DEVICE_WRAP_KEY` | `src/user/store/mod.rs` | Process-local remember-me wrap-key cache |
 | `DEVICE_ID`, `DEVICE_LABEL` | `src/platform/device_id.rs` | Cached persistent device identifier and user-facing device label |
 

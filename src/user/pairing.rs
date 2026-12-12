@@ -15,13 +15,12 @@ use crate::{
         capnp::capnp_u32,
         encryption::{crypto_system, derive_dht_secret_from_hash},
         spawn,
-        store_lock::{lock_store, recover_poison},
+        store_lock::lock_store,
     },
     models::app_state::AppState,
     nonfatal,
     session::epoch::{SessionGuard, spawn_session_detached},
     storage::{
-        background_errors::report_nonfatal,
         hydration_status::{
             clear_hydration_status, increment_hydration_completed, increment_hydration_failed,
             set_hydration_started,
@@ -49,10 +48,9 @@ use crate::{
     },
 };
 use anyhow::{Context, Error, Result, anyhow, ensure};
-use bytes::Bytes;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::Arc;
 use thiserror::Error as ThisError;
-use veilid_core::{DHTSchema, KeyPair, RecordKey, SharedSecret, VeilidAPIError};
+use veilid_core::{DHTSchema, KeyPair, RecordKey, SharedSecret, VeilidAPIError, bytes::Bytes};
 use zeroize::Zeroizing;
 
 #[derive(Debug, ThisError)]
@@ -95,18 +93,6 @@ pub struct IdentitySeedDocs {
     pub app_state: Bytes,
 }
 
-struct PendingDeviceLogin {
-    username: Arc<str>,
-    admission_id: u64,
-    dht_key: RecordKey,
-    app_state: AppState,
-    identity_docs: IdentitySeedDocs,
-    remember_effect: RememberedSessionEffect,
-    run: PairingRun,
-}
-
-static PENDING_DEVICE_LOGIN: LazyLock<Mutex<Option<PendingDeviceLogin>>> =
-    LazyLock::new(|| Mutex::new(None));
 
 async fn build_local_user(
     dht_key: &RecordKey,
@@ -284,18 +270,8 @@ async fn hydrate_paired_conversations(ctx: &UserCtx, guard: SessionGuard) -> boo
     )
     .await;
     guard.commit(clear_hydration_status);
-    if !failed.is_empty()
-        && let Err(e) = chat_record::store_failed_hydrations(ctx, guard, &failed).await
-    {
-        report_nonfatal(
-            "user.pairing",
-            "Failed to persist incomplete hydration list",
-            e,
-        );
-    }
-    // Hydrations that failed individually (and were persisted for retry) do
-    // not block `Complete` — the reconnect path owns them. A load failure is
-    // different: nothing was attempted, so the run must stop before
+    // Hydrations that failed individually do not block `Complete`. A load
+    // failure is different: nothing was attempted, so the run must stop before
     // `Complete`; `hydrate_all_conversations` reports it in the Activity
     // panel and returns the sentinel below instead of an empty list.
     !failed
@@ -450,9 +426,8 @@ pub async fn new_device_login(
     };
 
     user.runtime.dht_secret = Some(dht_secret);
-    user.runtime.password_hash = Some(password_hash);
 
-    Ok((user, dht_key, app_state, identity_docs))
+    Ok((user, dht_key, app_state, identity_docs, password_hash))
 }
 
 /// Stages the local commit for a prepared paired user.
@@ -460,10 +435,11 @@ pub async fn new_device_login(
 /// The user row, app-state snapshot, identity docs, remember-me persistence,
 /// and post-pairing hydration kickoff wait for the matching authenticated admission.
 pub fn stage_device_login(
-    user: &mut User,
+    user: &User,
     dht_key: RecordKey,
     app_state: AppState,
     identity_docs: IdentitySeedDocs,
+    password_hash: Zeroizing<String>,
     remember_me: bool,
     run: PairingRun,
 ) {
@@ -473,17 +449,12 @@ pub fn stage_device_login(
     user.runtime.admission_id = Some(admission_id);
     *recover_poison(PENDING_DEVICE_LOGIN.lock()) = Some(PendingDeviceLogin {
         username: user.username_arc(),
-        admission_id,
         dht_key,
         app_state,
         identity_docs,
         remember_effect,
         run,
     });
-}
-
-pub(super) fn clear_pending_device_login() {
-    *recover_poison(PENDING_DEVICE_LOGIN.lock()) = None;
 }
 
 /// Applies a staged device-login commit for this admission attempt.
@@ -496,27 +467,23 @@ pub(super) async fn apply_pending_device_login(user: &User, guard: &SessionGuard
     if !guard.is_current() {
         return Ok(false);
     }
-    let Some(PendingDeviceLogin {
-        admission_id,
+    let Some(StagedAdmission::DeviceLogin(login)) = take_staged_admission(user) else {
+        return Ok(false);
+    };
+    let StagedDeviceLogin {
         dht_key,
         app_state,
         identity_docs,
-        remember_effect,
+        effect,
         run,
         ..
-    }) = take_matching_staged(&PENDING_DEVICE_LOGIN, user, |p| {
-        (&p.username, p.admission_id)
-    })
-    else {
-        return Ok(false);
-    };
+    } = *login;
 
     pairing_sync_status::set_stage(run.status_run, PairingSyncStage::AppState);
     if let Err(e) = Box::pin(store_paired_user(user, &app_state, &identity_docs, guard)).await {
         if guard.is_current() {
             *recover_poison(PENDING_DEVICE_LOGIN.lock()) = Some(PendingDeviceLogin {
                 username: user.username_arc(),
-                admission_id,
                 dht_key,
                 app_state,
                 identity_docs,
@@ -527,7 +494,7 @@ pub(super) async fn apply_pending_device_login(user: &User, guard: &SessionGuard
         return Err(e.context("Failed to store paired user locally"));
     }
 
-    apply_remembered_session_effect(user, remember_effect, guard).await;
+    apply_remembered_session_effect(user, effect, guard).await;
     if !guard.is_current() {
         return Ok(true);
     }

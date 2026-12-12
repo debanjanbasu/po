@@ -9,7 +9,7 @@ use crate::{
         conv_keys::verify_roster_binding,
         conversation,
         feed::ParticipantFeedMeta,
-        record::{self, hydrate_conversation_heads, spawn_archive_backfill},
+        record::{self, HydrationScope, hydrate_conversation, spawn_archive_backfill},
         storage,
     },
     session::epoch as session,
@@ -253,7 +253,7 @@ pub(super) async fn recover_conversation(
         }
     };
 
-    if identity.keypair.is_none() || !signals.is_current(&ck) {
+    if identity.keypair().is_none() || !signals.is_current(&ck) {
         return;
     }
     let Ok(manifest_key) = parse_record_key(&ck) else {

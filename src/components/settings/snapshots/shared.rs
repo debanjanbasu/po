@@ -1,18 +1,21 @@
-//! Shared backup types and data-packing helpers for the snapshot screens.
+//! Snapshot-screen state and per-surface operations for the Data &
+//! Backups page. Packing/restore planning lives in
+//! `storage::backup_restore`; this module owns only the UI surfaces and
+//! the snapshot-history dispatch over them.
+
+use anyhow::Result as AnyhowResult;
+use dioxus::prelude::Signal;
 
 use crate::{
     chat::{contact::ContactList, conversation::ConversationIndex},
     models::totp::TotpTokenList,
-    session::phase::SESSION,
     storage::{
-        backup::{self, BackupSection},
+        backup::BackupSection,
+        backup_restore::{BackupSections, load_and_pack},
         snapshots::{self, SnapshotEntry},
         store_trait::{CrdtModel, load_local},
     },
-    user::ctx::UserCtx,
 };
-use anyhow::{Result, anyhow, ensure};
-use dioxus::prelude::{ReadableExt, Signal};
 
 /// The three user-data surfaces surfaced by the export and snapshot UIs.
 ///
@@ -52,7 +55,7 @@ impl SyncSurface {
 pub(super) async fn list_surface_snapshots(
     surface: SyncSurface,
     key: &[u8],
-) -> Result<Vec<SnapshotEntry>> {
+) -> AnyhowResult<Vec<SnapshotEntry>> {
     match surface {
         SyncSurface::Totp => snapshots::list_snapshots::<TotpTokenList>(key).await,
         SyncSurface::Contacts => snapshots::list_snapshots::<ContactList>(key).await,
@@ -67,7 +70,7 @@ pub(super) async fn restore_surface_snapshot(
     surface: SyncSurface,
     key: &[u8],
     timestamp: u64,
-) -> Result<bool> {
+) -> AnyhowResult<bool> {
     match surface {
         SyncSurface::Totp => snapshots::restore_to_snapshot::<TotpTokenList>(key, timestamp).await,
         SyncSurface::Contacts => {
@@ -106,17 +109,14 @@ pub(super) async fn create_surface_snapshot(
 
 /// Load a model and create a manual snapshot for it.
 async fn create_model_snapshot<T: CrdtModel>(key: &[u8]) -> Result<(), String> {
-    let v = load_model::<T>(key)
+    let v = load_local::<T>(key)
         .await
-        .map_err(|detail| format!("Failed to load {}: {detail}", T::DISPLAY_NAME))?;
+        .map_err(|e| format!("Failed to load {}: {e}", T::DISPLAY_NAME))?;
     snapshots::create_manual_snapshot::<T>(key, &v)
         .await
         .map_err(|e| format!("Failed to create snapshot: {e}"))?;
     Ok(())
 }
-
-/// Decrypted backup sections awaiting merge/replace decision.
-pub(super) type BackupSections = Vec<(String, Vec<u8>)>;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct ImportState {
@@ -126,45 +126,4 @@ pub(super) struct ImportState {
     pub(super) importing: Signal<bool>,
     pub(super) sections: Signal<Option<BackupSections>>,
     pub(super) success: Signal<bool>,
-}
-
-/// Load a surface's model from local storage, reporting the failure detail
-/// bare — each caller adds the context its own surface's UI copy needs.
-async fn load_model<T: CrdtModel>(key: &[u8]) -> Result<T, String> {
-    load_local::<T>(key).await.map_err(|e| e.to_string())
-}
-
-/// Load a model from local storage and pack it into a backup section.
-pub(super) async fn load_and_pack<T: CrdtModel>(key: &[u8]) -> Result<BackupSection, String> {
-    let data = load_model::<T>(key)
-        .await?
-        .pack()
-        .map_err(|e| e.to_string())?;
-    Ok(BackupSection {
-        model_id: T::ID,
-        data,
-    })
-}
-
-/// Build the identity backup section from the current session's User record.
-pub(super) fn build_identity_section(ctx: &UserCtx) -> Result<Vec<u8>> {
-    let user = SESSION.read().authenticated_user().cloned();
-    let user = user.ok_or_else(|| anyhow!("No user in session"))?;
-
-    ensure!(
-        !user.keypair_encrypted().is_empty(),
-        "Encrypted keypair not available — user may not be fully authenticated"
-    );
-
-    let identity = backup::IdentityBackup {
-        username: ctx.username.to_string(),
-        dht_key: ctx.dht_key.to_string(),
-        account_id: ctx.account_id.to_string(),
-        keypair_nonce: user
-            .nonce()
-            .try_into()
-            .map_err(|_| anyhow!("Invalid keypair nonce length"))?,
-        keypair_ciphertext: user.keypair_encrypted().to_vec(),
-    };
-    Ok(identity.encode())
 }

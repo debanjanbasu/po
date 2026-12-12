@@ -8,8 +8,9 @@ use dioxus::prelude::*;
 use crate::{
     components::{
         settings::shell::{SettingsHeader, SettingsPage},
-        shared::{render_validated_password, render_validated_pin},
+        shared::apply_form_input,
     },
+    config::validation::PIN_MIN_LEN,
     session::{epoch::SessionGuard, phase::SESSION},
     storage::background_errors::report_nonfatal,
     user::{
@@ -127,13 +128,68 @@ fn PinChange(username: ReadSignal<String>) -> Element {
         },
     );
 
+    let cur_error = (form.cur.error)();
+    let next_error = (form.next.error)();
+    let confirm_error = (form.confirm.error)();
+
     change_card(
         "Device PIN",
         &form,
         rsx! {
-            {render_validated_pin(&form.cur, "Current PIN", Some("security-pin-current"))}
-            {render_validated_pin(&form.next, "New PIN", Some("security-pin-new"))}
-            {render_validated_pin(&form.confirm, "Confirm PIN", Some("security-pin-confirm"))}
+            div { class: "w-full",
+                input {
+                    id: "security-pin-current",
+                    class: "input input-sm validator w-full",
+                    class: if cur_error.is_some() { "validator-error" },
+                    r#type: "password",
+                    inputmode: "numeric",
+                    value: "{form.cur.value}",
+                    pattern: "[0-9]*",
+                    minlength: PIN_MIN_LEN,
+                    oninput: move |evt: FormEvent| apply_form_input(form.cur, evt.value(), |_| {}),
+                    "aria-label": "Current PIN",
+                    placeholder: "Current PIN",
+                }
+                if let Some(err) = cur_error {
+                    p { class: "validator-hint", "{err}" }
+                }
+            }
+            div { class: "w-full",
+                input {
+                    id: "security-pin-new",
+                    class: "input input-sm validator w-full",
+                    class: if next_error.is_some() { "validator-error" },
+                    r#type: "password",
+                    inputmode: "numeric",
+                    value: "{form.next.value}",
+                    pattern: "[0-9]*",
+                    minlength: PIN_MIN_LEN,
+                    oninput: move |evt: FormEvent| apply_form_input(form.next, evt.value(), |_| {}),
+                    "aria-label": "New PIN",
+                    placeholder: "New PIN",
+                }
+                if let Some(err) = next_error {
+                    p { class: "validator-hint", "{err}" }
+                }
+            }
+            div { class: "w-full",
+                input {
+                    id: "security-pin-confirm",
+                    class: "input input-sm validator w-full",
+                    class: if confirm_error.is_some() { "validator-error" },
+                    r#type: "password",
+                    inputmode: "numeric",
+                    value: "{form.confirm.value}",
+                    pattern: "[0-9]*",
+                    minlength: PIN_MIN_LEN,
+                    oninput: move |evt: FormEvent| apply_form_input(form.confirm, evt.value(), |_| {}),
+                    "aria-label": "Confirm PIN",
+                    placeholder: "Confirm PIN",
+                }
+                if let Some(err) = confirm_error {
+                    p { class: "validator-hint", "{err}" }
+                }
+            }
         },
     )
 }
@@ -181,28 +237,65 @@ fn PasswordChange(username: ReadSignal<String>) -> Element {
             }
         },
     );
+    let cur_error = (form.cur.error)();
+    let next_error = (form.next.error)();
+    let confirm_error = (form.confirm.error)();
+
     change_card(
         "Account Password",
         &form,
         rsx! {
-            {render_validated_password(
-                &form.cur,
-                "Current Password",
-                Some("current-password"),
-                Some("security-password-current"),
-            )}
-            {render_validated_password(
-                &form.next,
-                "New Password",
-                Some("new-password"),
-                Some("security-password-new"),
-            )}
-            {render_validated_password(
-                &form.confirm,
-                "Confirm Password",
-                Some("new-password"),
-                Some("security-password-confirm"),
-            )}
+            div { class: "w-full",
+                input {
+                    id: "security-password-current",
+                    class: "input input-sm validator w-full",
+                    class: if cur_error.is_some() { "validator-error" },
+                    r#type: "password",
+                    value: "{form.cur.value}",
+                    required: true,
+                    oninput: move |evt: FormEvent| apply_form_input(form.cur, evt.value(), |_| {}),
+                    "aria-label": "Current Password",
+                    placeholder: "Current Password",
+                    autocomplete: "current-password",
+                }
+                if let Some(err) = cur_error {
+                    p { class: "validator-hint", "{err}" }
+                }
+            }
+            div { class: "w-full",
+                input {
+                    id: "security-password-new",
+                    class: "input input-sm validator w-full",
+                    class: if next_error.is_some() { "validator-error" },
+                    r#type: "password",
+                    value: "{form.next.value}",
+                    required: true,
+                    oninput: move |evt: FormEvent| apply_form_input(form.next, evt.value(), |_| {}),
+                    "aria-label": "New Password",
+                    placeholder: "New Password",
+                    autocomplete: "new-password",
+                }
+                if let Some(err) = next_error {
+                    p { class: "validator-hint", "{err}" }
+                }
+            }
+            div { class: "w-full",
+                input {
+                    id: "security-password-confirm",
+                    class: "input input-sm validator w-full",
+                    class: if confirm_error.is_some() { "validator-error" },
+                    r#type: "password",
+                    value: "{form.confirm.value}",
+                    required: true,
+                    oninput: move |evt: FormEvent| apply_form_input(form.confirm, evt.value(), |_| {}),
+                    "aria-label": "Confirm Password",
+                    placeholder: "Confirm Password",
+                    autocomplete: "new-password",
+                }
+                if let Some(err) = confirm_error {
+                    p { class: "validator-hint", "{err}" }
+                }
+            }
         },
     )
 }

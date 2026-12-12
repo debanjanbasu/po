@@ -155,7 +155,7 @@ pub async fn add_contact(username: &str, dht_key_str: &str) -> Result<(), ChatIn
         .map_err(ChatInputError::SaveFailed)?;
     flow::clear_contact_work_cancellation(&ctx, dht_key_str);
 
-    if ctx.keypair.is_some() {
+    if ctx.keypair().is_some() {
         let ctx_clone = ctx.clone();
         let username = username.to_string();
         let dht_key_str = dht_key_str.to_string();

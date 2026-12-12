@@ -13,32 +13,12 @@ mod activity_panels;
 mod activity_timeline_row;
 mod error_toast;
 mod post_register;
-mod window_chrome;
 
 pub use activity_bar::{ActivityBar, TOP_STRIP_PADDING};
 pub use activity_modal::ActivityModal;
 pub use error_toast::ErrorToast;
 pub use post_register::PostRegister;
-pub use window_chrome::{WINDOW_FULLSCREEN, WindowChrome};
 
-/// Typed overlay currently presented on top of the app shell.
-///
-/// Replaces the previous `SHOW_ACTIVITY_MODAL: bool` with an extensible enum so
-/// additional overlays (toasts, confirmations) can share one presentation stack
-/// instead of each owning its own boolean signal.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Overlay {
-    Activity,
-}
+/// Whether the activity modal is currently presented.
+pub static ACTIVITY_MODAL_OPEN: GlobalSignal<bool> = Signal::global(|| false);
 
-pub static ACTIVE_OVERLAY: GlobalSignal<Option<Overlay>> = Signal::global(|| None);
-
-/// Present `overlay` on top of the app shell.
-pub fn open_overlay(overlay: Overlay) {
-    *ACTIVE_OVERLAY.write() = Some(overlay);
-}
-
-/// Dismiss whatever overlay is currently presented.
-pub fn close_overlay() {
-    *ACTIVE_OVERLAY.write() = None;
-}

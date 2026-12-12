@@ -18,8 +18,7 @@ use crate::{
     sync::queue::clear_account_deleted,
     user::{
         User, apply_pending_admission_effects, clear_pending_admission_effects,
-        clear_session_crypto_if_matches, pairing_beacon::clear_active_share, set_session_crypto,
-        start_session_services,
+        pairing_beacon::clear_active_share, start_session_services,
     },
 };
 
@@ -94,8 +93,8 @@ pub fn enter_second_factor(user: User) {
     enter_pending(SessionPhase::PendingSecondFactor(user));
 }
 
-/// Complete admission: install crypto, apply staged post-admission side
-/// effects, then promote to `Authenticated` (which triggers router
+/// Complete admission: apply staged post-admission side effects, then
+/// promote to `Authenticated` (which triggers router
 /// navigation and may cancel the calling task).
 ///
 /// Admission effects (remember-me storage, pairing finalization) are applied
@@ -109,34 +108,11 @@ pub async fn complete_admission(user: User) -> Result<()> {
     // only when the exact account is intentionally re-admitted.
     clear_account_deleted(user.account_id());
 
-    let installed_crypto =
-        if let (Some(keypair), Some(secret)) = (&user.runtime.keypair, &user.runtime.dht_secret) {
-            set_session_crypto(user.username(), keypair.clone(), secret.clone());
-            true
-        } else {
-            false
-        };
-    // Clears this admission's crypto install (only while it is still ours)
-    // so a failed or superseded admission never leaves orphaned key material
-    // in the session-crypto map.
-    let clear_installed_crypto = || {
-        if installed_crypto
-            && let (Some(keypair), Some(secret)) = (&user.runtime.keypair, &user.runtime.dht_secret)
-        {
-            clear_session_crypto_if_matches(user.username(), keypair, secret);
-        }
-    };
 
     // Apply staged admission effects (remember-me, pairing) BEFORE setting
     // navigation-triggering signals. Uses epoch-only guard since SESSION is
     // not yet in Authenticated state.
-    let paired = match Box::pin(apply_pending_admission_effects(&user, &guard)).await {
-        Ok(paired) => paired,
-        Err(error) => {
-            clear_installed_crypto();
-            return Err(error);
-        }
-    };
+    let paired = Box::pin(apply_pending_admission_effects(&user, &guard)).await?;
 
     // Transition the phase only after admission effects are complete.
     // WARNING: This signal write triggers reactive navigation. Any `.await` after
@@ -144,7 +120,6 @@ pub async fn complete_admission(user: User) -> Result<()> {
     // and the originating component unmounts.
     if !guard.is_current() {
         warn!("Skipping admission completion because the session changed");
-        clear_installed_crypto();
         return Ok(());
     }
     SESSION.with_mut(|s| *s = SessionPhase::Authenticated(user));

@@ -2,16 +2,18 @@
 //!
 //! Operations are persisted to `TableDB` when offline and processed when network
 //! becomes available. Failed operations after max retries move to dead-letter queue.
+//! There is no in-memory index layer: `TableDB` is the source of truth and
+//! every read loads both columns and filters/sorts in memory (see
+//! `storage::load_all_rows`, whose first load after a restart prunes crash
+//! residue and seeds the counters below).
 //! See also: docs/sync-pipeline.md.
 
 mod dead_letter;
 mod flow;
-mod indexes;
-mod rebuild;
 mod storage;
 
 use std::{
-    collections::BTreeSet,
+    sync::Arc,
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -20,17 +22,11 @@ use tokio::sync::OwnedMutexGuard;
 
 use crate::{
     helpers::{capnp::capnp_u32, framing, store_lock::lock_store},
-    models::pending_operation::{DedupTarget, PendingOperation},
+    models::pending_operation::{DedupTarget, OpType, PendingOperation},
     storage::{
-        account_table::{account_row_key, account_rows_in_column},
         background_errors::{clear_op_errors, report_nonfatal},
         sync_status::refresh_sync_status,
     },
-    veilid::table_store,
-};
-use indexes::{DedupKey, Indexes, dedup_key_for, indexes, with_indexes_mut};
-use storage::{
-    delete_both_rows, delete_op, load_op_opt, load_ops_by_ids, store_op, store_op_replacing,
 };
 
 pub use dead_letter::{
@@ -71,6 +67,14 @@ pub fn key_to_id(key: &[u8]) -> Option<u64> {
         },
         |arr| Some(u64::from_le_bytes(arr)),
     )
+}
+
+/// Dedup key: `(account_id, op_type, target)`. The target prevents
+/// conversation ops for different records from squashing each other.
+pub(super) type DedupKey = (Arc<str>, OpType, Option<DedupTarget>);
+
+pub(super) fn dedup_key_for(op: &PendingOperation) -> DedupKey {
+    (op.identity_key.clone(), op.op_type, op.dedup_target())
 }
 
 fn dedup_lock_key(dedup_key: &DedupKey) -> Vec<u8> {
@@ -123,14 +127,6 @@ async fn lock_related_dedup_keys(
     row_key.extend_from_slice(&id_to_key(op.id));
     guards.push(lock_store(&row_key).await);
     guards
-}
-
-fn owns_queue_row_locked(idx: &Indexes, op: &PendingOperation) -> bool {
-    idx.pending
-        .by_id
-        .get(&op.id)
-        .is_some_and(|(_, seq, _)| *seq == op.sequence_number)
-        && idx.pending_id_for_dedup(&dedup_key_for(op)) == Some(op.id)
 }
 
 const fn column_name(column: u32) -> &'static str {
@@ -205,20 +201,21 @@ async fn delete_row_or_mark_cleanup(
 }
 
 // ---------------------------------------------------------------------------
-// Public API
+// Sequence counter
 // ---------------------------------------------------------------------------
 
-/// Safety gap added to the persisted max sequence number on restart.
-/// Prevents duplicate sequence numbers if ops were enqueued but not
-/// fully persisted before a crash.
+/// Safety gap added to the persisted max sequence number on the first load
+/// after restart. Prevents duplicate sequence numbers if ops were enqueued
+/// but not fully persisted before a crash.
 ///
 /// Combined with the `+1` offset in `next_sequence_number`, the first
-/// sequence number issued after restart is at least `max_persisted + 101`,
+/// sequence number issued after seeding is at least `max_persisted + 101`,
 /// providing ≥101 slots of crash safety.
-const SEQ_RESTART_GAP: u64 = 100;
+pub(super) const SEQ_RESTART_GAP: u64 = 100;
 
-/// Monotonic sequence counter — seeded from `init_indexes` scan, no `TableDB` I/O.
-static SEQ_COUNTER: AtomicU64 = AtomicU64::new(0);
+/// Monotonic sequence counter — seeded from the first queue load's persisted
+/// maximum, no `TableDB` I/O in the mint itself.
+pub(super) static SEQ_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub fn next_sequence_number() -> u64 {
     SEQ_COUNTER.fetch_add(1, Ordering::Acquire) + 1
@@ -228,11 +225,6 @@ pub fn next_sequence_number() -> u64 {
 // Queries
 // ---------------------------------------------------------------------------
 
-pub(super) async fn related_dead_letters(op: &PendingOperation) -> Result<Vec<PendingOperation>> {
-    let key = dedup_key_for(op);
-    let ids = indexes().read().await.dead_letter_ids_for_dedup(&key);
-    load_ops_by_ids(&ids, COL_DEAD_LETTER).await
-}
 
 /// Queue lengths are bounded by practical operation volume; overflow clamps.
 pub async fn queue_counts() -> (u32, u32) {
@@ -244,125 +236,87 @@ pub async fn queue_counts() -> (u32, u32) {
 }
 
 pub async fn list_dead_letter() -> Result<Vec<PendingOperation>> {
-    let ids: Vec<u64> = indexes()
-        .read()
-        .await
-        .dead_letter
-        .entries
-        .iter()
-        .copied()
-        .collect();
-    load_ops_by_ids(&ids, COL_DEAD_LETTER).await
+    Ok(load_all_rows().await?.1)
 }
 
 pub async fn list_pending() -> Result<Vec<PendingOperation>> {
-    let ids: Vec<u64> = indexes()
-        .read()
-        .await
-        .pending
-        .entries
-        .iter()
-        .map(|(_, _, id)| *id)
-        .collect();
-    load_ops_by_ids(&ids, COL_PENDING).await
+    Ok(load_all_rows().await?.0)
 }
 
 /// Whether any pending op is ready to run at `now`.
-///
-/// Index-only check: the pending lane is sorted by `scheduled_at`, so the
-/// first entry is the earliest-scheduled op.
 pub async fn has_ready_pending(now: u64) -> bool {
-    indexes()
-        .read()
-        .await
-        .pending
-        .entries
-        .first()
-        .is_some_and(|(scheduled_at, _, _)| *scheduled_at <= now)
+    match load_all_rows().await {
+        Ok((pending, _)) => pending.iter().any(|op| op.scheduled_at <= now),
+        Err(error) => {
+            report_nonfatal(
+                "sync.pending_ops",
+                "Failed to check for ready pending ops",
+                error,
+            );
+            false
+        }
+    }
 }
 
 /// Returns currently ready pending ops (`scheduled_at <= now`) plus the next
-/// wake timestamp for the earliest future-scheduled op, if any.
+/// wake timestamp for the earliest future-scheduled op, if any. Ops come
+/// back in (`scheduled_at`, `sequence_number`, id) order.
 pub async fn list_ready_pending(now: u64) -> Result<(Vec<PendingOperation>, Option<u64>)> {
-    let (ids, next_wake_at) = {
-        let idx = indexes().read().await;
-        let mut ids = Vec::new();
-        let mut next_wake_at = None;
-        for (scheduled_at, _, id) in &idx.pending.entries {
-            if *scheduled_at > now {
-                next_wake_at = Some(*scheduled_at);
-                break;
-            }
-            ids.push(*id);
+    let (pending, _) = load_all_rows().await?;
+    let mut ready = Vec::new();
+    let mut next_wake_at = None;
+    for op in pending {
+        if op.scheduled_at > now {
+            next_wake_at = Some(op.scheduled_at);
+            break;
         }
-        drop(idx);
-        (ids, next_wake_at)
-    };
-    Ok((load_ops_by_ids(&ids, COL_PENDING).await?, next_wake_at))
+        ready.push(op);
+    }
+    Ok((ready, next_wake_at))
 }
 
-/// Returns `true` if this op is still the current owner of its queue row.
+/// Returns `true` if this op is still the current owner of its pending queue
+/// row: the stored row exists with the same `id` + `sequence_number`. A
+/// squash replaces the row under a fresh id, and the first-load prune
+/// removes dedup losers, so the single-row check is the whole test. A failed
+/// load reads as not-owned (the caller skips this dispatch; the op is
+/// retried on a later drain).
 pub async fn owns_queue_row(op: &PendingOperation) -> bool {
-    let idx = indexes().read().await;
-    owns_queue_row_locked(&idx, op)
+    match load_op_opt(COL_PENDING, op.id).await {
+        Ok(Some(stored)) => stored.sequence_number == op.sequence_number,
+        Ok(None) => false,
+        Err(error) => {
+            report_nonfatal(
+                "sync.pending_ops",
+                "Failed to verify queue-row ownership",
+                format!("id={}: {error:#}", op.id),
+            );
+            false
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Account cleanup
 // ---------------------------------------------------------------------------
 
-pub async fn delete_all_for_account(username: &str, account_id: &str) -> Result<()> {
-    let table = table_store::open_table(PENDING_OPS_TABLE, PENDING_OPS_COLS).await?;
-    // Shared account-key scan; pending-op keys are `{account_id}\0{id}`, so the
-    // prefix `{account_id}\0` matches exactly this account's rows.
-    let pending_keys =
-        account_rows_in_column(&table, COL_PENDING, &account_row_key(account_id, &[])).await?;
-    let dead_letter_keys =
-        account_rows_in_column(&table, COL_DEAD_LETTER, &account_row_key(account_id, &[])).await?;
-    let (pending_ids, dead_letter_ids) = {
-        let idx = indexes().read().await;
-        let mut pending_ids: BTreeSet<u64> =
-            idx.pending_ids_for_user(username).into_iter().collect();
-        let mut dead_letter_ids: BTreeSet<u64> =
-            idx.dead_letter_ids_for_user(username).into_iter().collect();
-        for key in pending_keys {
-            if let Some(id) = key_to_id(&key)
-                && !idx.pending.is_indexed_for_other_user(id, username)
-            {
-                pending_ids.insert(id);
-            }
-        }
-        for key in dead_letter_keys {
-            if let Some(id) = key_to_id(&key)
-                && !idx.dead_letter.is_indexed_for_other_user(id, username)
-            {
-                dead_letter_ids.insert(id);
-            }
-        }
-        (pending_ids, dead_letter_ids)
-    };
-    // The full-table key scan above is deliberate: it catches rows whose
-    // index entries were lost to a crash, so rows for *other* users may be
-    // loaded here and are filtered out below.
-    let pending_rows = load_ops_by_ids(&pending_ids.into_iter().collect::<Vec<_>>(), COL_PENDING)
-        .await?
+pub async fn delete_all_for_account(_username: &str, account_id: &str) -> Result<()> {
+    let (pending, dead_letter) = load_all_rows().await?;
+    // Rows are matched on the persisted identity key alone; ids are globally
+    // unique, so no other account's row can be swept in.
+    let pending_rows: Vec<PendingOperation> = pending
         .into_iter()
         .filter(|op| op.identity_key.as_ref() == account_id)
-        .collect::<Vec<_>>();
-    let dead_letter_rows = load_ops_by_ids(
-        &dead_letter_ids.into_iter().collect::<Vec<_>>(),
-        COL_DEAD_LETTER,
-    )
-    .await?
-    .into_iter()
-    .filter(|op| op.identity_key.as_ref() == account_id)
-    .collect::<Vec<_>>();
+        .collect();
+    let dead_letter_rows: Vec<PendingOperation> = dead_letter
+        .into_iter()
+        .filter(|op| op.identity_key.as_ref() == account_id)
+        .collect();
 
     // Pending lane first (matching prior ordering), then dead-letter.
     let pending_removed = purge_lane(
         COL_PENDING,
         pending_rows,
-        Indexes::remove_pending_and_dedup,
         "Stored durable pending cleanup marker during account cleanup",
         "Failed to durably clean pending row during account cleanup",
     )
@@ -371,7 +325,6 @@ pub async fn delete_all_for_account(username: &str, account_id: &str) -> Result<
     let dead_letter_removed = purge_lane(
         COL_DEAD_LETTER,
         dead_letter_rows,
-        Indexes::remove_dead_letter,
         "Stored durable dead-letter cleanup marker during account cleanup",
         "Failed to durably clean dead-letter row during account cleanup",
     )
@@ -383,12 +336,11 @@ pub async fn delete_all_for_account(username: &str, account_id: &str) -> Result<
     Ok(())
 }
 
-/// Durably removes one lane's rows for a deleted account, updating indexes
-/// and clearing per-op error notices for every row actually removed.
+/// Durably removes one lane's rows for a deleted account and clears per-op
+/// error notices for every row actually removed.
 async fn purge_lane(
     column: u32,
     rows: Vec<PendingOperation>,
-    remove_indexed: fn(&mut Indexes, u64, Option<&PendingOperation>),
     marked_context: &'static str,
     failure_context: &'static str,
 ) -> Result<bool> {
@@ -396,7 +348,6 @@ async fn purge_lane(
     for op in rows {
         let _guards = lock_related_dedup_keys(&op, None).await;
         delete_row_or_mark_cleanup(column, &op, marked_context, failure_context).await?;
-        with_indexes_mut(|idx| remove_indexed(idx, op.id, Some(&op))).await;
         clear_op_errors(op.id);
         removed_any = true;
     }

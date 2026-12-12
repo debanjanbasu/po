@@ -2,7 +2,7 @@
 //! [`StoreMode`].
 
 use anyhow::{Context, Result, anyhow, bail};
-use bytes::Bytes;
+use veilid_core::bytes::Bytes;
 use veilid_core::{RecordKey, SharedSecret};
 
 use crate::{
@@ -113,7 +113,7 @@ pub async fn store_with_mode(
 }
 
 /// Encode subkey bytes for storage: compress, then optionally encrypt,
-/// according to `mode`. Shared by direct writes and transactional writes.
+/// according to `mode`. Shared by all direct writes.
 pub(super) async fn encode_with_mode(
     data: Bytes,
     secret: Option<&SharedSecret>,

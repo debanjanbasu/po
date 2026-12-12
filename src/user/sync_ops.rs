@@ -4,6 +4,7 @@ use std::str;
 
 use anyhow::{Context, Error, Result, ensure};
 use dioxus::logger::tracing::warn;
+use dioxus::prelude::ReadableExt;
 use tokio::try_join;
 use veilid_core::{RecordKey, SharedSecret, bytes::Bytes};
 
@@ -16,7 +17,7 @@ use crate::{
         pending_operation::{OpType, PendingOperation},
         totp::TotpTokenList,
     },
-    session::phase::mutate_authenticated_user,
+    session::phase::{SESSION, mutate_authenticated_user},
     storage::store_trait::{load_local, locked_live_doc, save_local},
     sync::pending_ops,
     user::{
@@ -108,7 +109,7 @@ pub async fn create_identity(op: &PendingOperation) -> Result<()> {
     if !user.dht_key().is_empty() {
         return commit_created_identity(op, parse_record_key(user.dht_key())?).await;
     }
-    let (keypair, secret) = IdentityContext::crypto_for_user(&user).await?;
+    let (keypair, secret) = IdentityContext::crypto_for_user(&user)?;
     user.runtime.keypair = Some(keypair);
     let key_from_payload = if op.payload.is_empty() {
         None
@@ -174,19 +175,30 @@ async fn commit_created_identity(op: &PendingOperation, dht_key: RecordKey) -> R
         });
     }
     if UserCtx::try_current().is_some_and(|ctx| ctx.account_id == op.identity_key) {
-        super::identity_watch::reestablish().await;
+        crate::nonfatal!(
+            "user.sync_ops",
+            "Failed to start identity watch",
+            super::watch_manager::start_identity().await
+        );
     }
     Ok(())
 }
 
 /// Derives a DHT secret only from credentials matching the stored account.
 pub async fn dht_secret_for_username(username: &str) -> Option<SharedSecret> {
-    if let Some(secret) = user::get_session_crypto(username).map(|c| c.dht_secret.clone()) {
-        return Some(secret);
+    {
+        let session = SESSION.peek();
+        if let Some(secret) = session
+            .user()
+            .filter(|u| u.username() == username)
+            .and_then(|u| u.runtime.dht_secret.clone())
+        {
+            return Some(secret);
+        }
     }
     let result = async {
         let user = user::require_user(username).await?;
-        let (_, secret) = IdentityContext::crypto_for_user(&user).await?;
+        let (_, secret) = IdentityContext::crypto_for_user(&user)?;
         Ok::<_, Error>(secret)
     }
     .await;

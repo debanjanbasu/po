@@ -1,4 +1,4 @@
-//! Account-deletion cascade: durable cleanup markers and user-scoped row removal.
+//! Account-deletion cascade: user-scoped row removal under lock.
 use crate::{
     chat::{
         contact::ContactList, conversation::ConversationIndex, record::delete_all_for_account,
@@ -33,20 +33,9 @@ use super::{
 };
 
 const STORE_CTX: &str = "models.user.store";
-/// Named by the recompression scan (`compression::recompression`), which must
-/// re-derive these rows when a dictionary swaps, so it is `pub` rather than a
-/// string literal there that would silently drift on a rename.
-pub const CLEANUP_TABLE: &str = "po_cleanup_incomplete";
 const CLEANUP_LOCK_KEY: &[u8] = b"account-cleanup";
 static CLEANUP_FAILURES: LazyLock<Mutex<Vec<String>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 
-pub async fn is_cleanup_pending(account_id: &str) -> Result<bool> {
-    Ok(Table::open(CLEANUP_TABLE, 1)
-        .await?
-        .load_opt(0, account_id.as_bytes())
-        .await?
-        .is_some())
-}
 
 fn report_cleanup_error(message: &'static str, details: String) {
     recover_poison(CLEANUP_FAILURES.lock()).push(format!("{message}: {details}"));
@@ -215,12 +204,6 @@ async fn cleanup_account_tables(account_id: &str, akey: &[u8]) {
     )
     .await;
     cleanup_nonfatal(
-        "Failed to delete failed-hydration rows during account cleanup",
-        format_args!("account_id={account_id}"),
-        delete_all_for_account(account_id),
-    )
-    .await;
-    cleanup_nonfatal(
         "Failed to delete training samples during account cleanup",
         format_args!("account_id={account_id}"),
         training_queue::delete_all_for_account(account_id),
@@ -338,12 +321,12 @@ async fn cleanup_device_rows_if_no_users_remain() {
 /// - `po_app_state` (nav order, 2-col) — account-ID-keyed
 /// - `po_{id}` for each `CrdtModel` (2-col: snapshot + automerge) — account-ID-keyed
 /// - `po_conversations` — prefix-scoped, delegated to `chat::storage`
-/// - `po_pending_invites`, `po_failed_hydrations` — account-prefix-scoped
+/// - `po_pending_invites` — account-prefix-scoped
 /// - `po_learned_samples` — prefix-scoped, delegated to `compression::training_queue`
 /// - `po_device` — cleared only when the deleted account was the final local account on the device
 ///
-/// Every cleanup step is attempted. If any step fails, a durable account-ID-keyed
-/// marker is retained so startup can retry the full idempotent cleanup.
+/// Every cleanup step is attempted synchronously under lock; failures are
+/// reported non-fatally per step and aggregated into the returned error.
 pub async fn delete_all_user_data(username: &str, account_id: &str) -> Result<()> {
     let _guard = lock_store(CLEANUP_LOCK_KEY).await;
     let _user_guard = lock_store(username.as_bytes()).await;
@@ -351,8 +334,6 @@ pub async fn delete_all_user_data(username: &str, account_id: &str) -> Result<()
     recover_poison(CLEANUP_FAILURES.lock()).clear();
     let ukey = username.as_bytes();
     let akey = account_id.as_bytes();
-    let markers = Table::open(CLEANUP_TABLE, 1).await?;
-    markers.store(0, akey, username.as_bytes()).await?;
     match load_user(username).await {
         Ok(user)
             if user
@@ -377,7 +358,6 @@ pub async fn delete_all_user_data(username: &str, account_id: &str) -> Result<()
     cleanup_device_rows_if_no_users_remain().await;
     let failures = mem::take(&mut *recover_poison(CLEANUP_FAILURES.lock()));
     if failures.is_empty() {
-        markers.delete(0, akey).await?;
         Ok(())
     } else {
         Err(anyhow!(
@@ -387,18 +367,3 @@ pub async fn delete_all_user_data(username: &str, account_id: &str) -> Result<()
     }
 }
 
-/// Retries all cleanup cascades that previously completed only partially.
-pub async fn retry_incomplete_cleanups() -> Result<()> {
-    let table = Table::open(CLEANUP_TABLE, 1).await?;
-    for account_id in table.raw().get_keys(0).await? {
-        let Some(username) = table.load_opt(0, &account_id).await? else {
-            continue;
-        };
-        let account_id = String::from_utf8(account_id.into())?;
-        let username = String::from_utf8(username.to_vec())?;
-        if let Err(e) = delete_all_user_data(&username, &account_id).await {
-            report_nonfatal(STORE_CTX, "Automatic account cleanup retry failed", e);
-        }
-    }
-    Ok(())
-}

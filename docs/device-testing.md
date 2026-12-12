@@ -250,9 +250,10 @@ both devices before restarting anything — restarts clear in-memory error histo
 
 ## Tandem scenario catalog
 
-Registered in `test/scenarios/registry.ts`; `node test/run.ts --list` prints the same names
-plus the declined list. Each scenario names its observable, not just its steps. Owner docs in
-brackets.
+This table is the scenario catalog. `test/scenarios/registry.ts` is only the
+import table; `node test/run.ts --list` prints names and short strings plus
+the declined list. Each scenario names its observable, not just its steps.
+Owner docs in brackets.
 
 | # | Scenario | Observable |
 |---|---|---|
@@ -691,7 +692,7 @@ directory (the device build wins and clobbers the simulator one), and `dx build
 --platform ios --device` additionally demands an Xcode-managed signing identity that
 this repo deliberately does not use. The device surface therefore builds into
 `target/dx-e2e/` with `dx build --platform ios --target aarch64-apple-ios` (no
-`--device`, so dx skips signing), runs `scripts/fix-bundle-case.sh` to inject the
+`--device`, so dx skips signing), runs `scripts/inject-icons.sh` to inject the
 launcher icons `dx build` skips, and signs with xtool, matching
 [`scripts/ios-device-deploy.sh`](../scripts/ios-device-deploy.sh).
 

@@ -286,13 +286,6 @@ pub mod sync {
 // ── Routes / peer signaling ──────────────────────────────────────────
 
 pub mod route {
-    /// Maximum age (ms) of a route entry before it is considered stale.
-    pub const FRESHNESS_MS: u64 = 120_000;
-    /// Cadence (ms) of the live-route heartbeat that re-stamps this
-    /// device's route entry. Must be well under [`FRESHNESS_MS`] so one
-    /// failed beat still leaves the entry fresh (45s ≈ 2.6 beats per
-    /// freshness window).
-    pub const HEARTBEAT_MS: u64 = 45_000;
     /// Per-route send attempt timeout (ms). Fan-out is concurrent, so this
     /// bounds tail latency, not throughput. Relayed/NATted paths routinely
     /// exceed 500ms — keep enough headroom that a slow-but-alive device
@@ -317,8 +310,6 @@ pub mod route {
     /// Route publish: initial retry backoff (ms); doubles per attempt
     /// (2s → 4s → 8s → 16s → 32s).
     pub const PUBLISH_RETRY_BASE_MS: u64 = 2_000;
-    /// Cache TTL for resolved peer routes (ms).
-    pub const CACHE_TTL_MS: u64 = 120_000;
 }
 
 // ── Same-account sync nudge ──────────────────────────────────────────
@@ -352,28 +343,6 @@ pub mod lifecycle {
     pub const STALE_AFTER_MS: u64 = 30_000;
 }
 
-// ── Inspect poll (Tier-3 sync backstop) ──────────────────────────────
-
-pub mod inspect_poll {
-    /// Fast cadence (ms) right after a poll caught a missed change —
-    /// push paths look unhealthy, so check more often.
-    pub const FAST_MS: u64 = 15_000;
-    /// Slow cadence (ms) once push paths look healthy.
-    pub const SLOW_MS: u64 = 60_000;
-    /// Consecutive clean polls before slowing back down.
-    pub const CLEAN_POLLS_TO_SLOW: u32 = 3;
-}
-
-// ── Change dispatcher ────────────────────────────────────────────────
-
-pub mod dispatcher {
-    /// Channel buffer capacity for coalescing DHT value changes.
-    pub const CHANNEL_CAPACITY: usize = 256;
-    /// Time window (ms) for coalescing burst events before dispatching.
-    /// Only applied when a key already has in-flight or pending state;
-    /// fresh keys dispatch immediately with zero added latency.
-    pub const COALESCE_WINDOW_MS: u64 = 25;
-}
 
 // ── Compression ──────────────────────────────────────────────────────
 

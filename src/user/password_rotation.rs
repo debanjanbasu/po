@@ -6,7 +6,6 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use bytes::Bytes;
 use dioxus::core::spawn_forever;
 use thiserror::Error;
 use tokio::{
@@ -264,7 +263,7 @@ async fn load_or_stage_journal(
     else {
         return Ok(None);
     };
-    let ctx = IdentityContext::from_stored_user(current).await?;
+    let ctx = IdentityContext::from_stored_user(current)?;
     if let Some(bytes) = store::load_password_rotation(ctx.user.account_id()).await? {
         return Ok(Some((ctx, bytes)));
     }

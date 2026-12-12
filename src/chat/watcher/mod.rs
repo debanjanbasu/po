@@ -11,8 +11,13 @@ use std::sync::Arc;
 use veilid_core::ValueSubkeyRangeSet;
 
 use crate::{
-    chat::{manifest::ConversationRoster, record::full_conversation_subkeys, storage},
+    chat::{
+        manifest::ConversationRoster,
+        record::{HydrationScope, full_conversation_subkeys, hydrate_conversation},
+        storage,
+    },
     session::epoch as session,
+    storage::background_errors::report_nonfatal,
     user::ctx::UserCtx,
     veilid::{core::parse_record_key, store::PushedValue},
 };
@@ -130,7 +135,30 @@ pub async fn handle_conversation_change(
 
     let conv = match storage::load_for_account(&ctx.account_id, &manifest_key_str).await {
         Ok(conv) if conv.has_conv_key() => conv,
-        _ => return,
+        _ => {
+            // Locally unknown/key-less (e.g. its login hydration failed):
+            // re-discover it through the one hydration entry instead of
+            // dropping the change. The watch stays armed either way.
+            let Ok(manifest_key) = parse_record_key(&manifest_key_str) else {
+                return;
+            };
+            if let Err(error) = hydrate_conversation(
+                &ctx,
+                &manifest_key,
+                &manifest_key_str,
+                HydrationScope::Full,
+                guard,
+            )
+            .await
+            {
+                report_nonfatal(
+                    "chat.watcher",
+                    "Failed to re-discover conversation on change",
+                    format!("{manifest_key_str}: {error:#}"),
+                );
+            }
+            return;
+        }
     };
     if !guard.is_current() {
         return;

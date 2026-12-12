@@ -336,10 +336,10 @@ pub(super) async fn write_archive_page(
 }
 
 /// Appends `page` to the next free subkey of the chain's current archive
-/// record together with the updated `ArchiveIndex`, in one DHT transaction.
-/// Archive pages are append-once — a superseded write means another device
-/// claimed this page slot, which fails (and rolls back) the transaction so
-/// the op retries against a re-read index.
+/// record together with the updated `ArchiveIndex` (written sequentially,
+/// page first). Archive pages are append-once — an occupied page slot means
+/// another device claimed it, which fails the write so the op retries
+/// against a re-read index.
 async fn write_page_and_index(
     page: MessagePage,
     generation: ChainedGeneration,

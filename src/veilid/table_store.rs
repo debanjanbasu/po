@@ -7,7 +7,6 @@ use std::{
 };
 
 use anyhow::{Context, Error, Result};
-use bytes::Bytes;
 use tokio::sync::OwnedMutexGuard;
 use veilid_core::TableDB;
 

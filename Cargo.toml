@@ -50,7 +50,6 @@ anyhow = "1"
 thiserror = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "wasmbind"] }
 totp-rs = { version = "6", default-features = false, features = ["std", "otpauth", "zeroize"] }
-bytes = "1"
 futures-util = "0.3"
 # OS randomness for message-ID entropy (wasm_js feature added in the wasm32 section).
 getrandom = "0.4"

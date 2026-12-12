@@ -177,7 +177,7 @@ Use Dioxus's built-in tracing facade (`dioxus::logger::tracing::{info, warn, err
 
 ## Clone Avoidance Guidelines
 
-**Prefer references over cloning unless ownership transfer is required.** Use `&str` over `String`, `&[u8]` over `Vec<u8>`. Use `Arc<str>` for frequently-cloned strings (usernames, IDs). `User::username()` returns `&str`; `User::dht_key_arc()` returns an owned `Arc<str>`. Runtime map keys (`CONVERSATION_META`, `ConversationManager`, `ROUTE_CACHE`, `change_dispatcher`) use `Arc<str>` — avoid `.to_string()` for map keys; prefer `Arc::from(s)` or `.into()`.
+**Prefer references over cloning unless ownership transfer is required.** Prefer borrowed strings and slices over owned values. Use shared strings for frequently-cloned identifiers (usernames, IDs); `User::username()` returns a borrowed string, `User::dht_key_arc()` returns an owned shared string. Runtime map keys (`CONVERSATION_META`, `ConversationManager`) should avoid `.to_string()`; prefer `Arc::from(s)` or `.into()`.
 
 When cloning is appropriate: sending across async boundaries (`spawn`), releasing `GlobalSignal` read guards before `.await`, and serialization.
 
@@ -186,7 +186,6 @@ When cloning is appropriate: sending across async boundaries (`spawn`), releasin
 * **bytes**: `Bytes::from(vec)` is zero-copy; `Bytes::copy_from_slice(&[u8])` copies. Prefer `Vec<u8>` → `.into()` when you already own the data.
 * **autosurgeon**: scalar strings serialize as strings. `Arc<str>` fields work through the `with="crate::chat::models::arc_str"` `Hydrate`/`Reconcile` adapter (`src/chat/models/arc_str.rs`); plain `Arc<str>` still requires that adapter.
 * **zeroize**: Wrap password hashes in `Zeroizing<String>` for auto-zeroization on drop. Manual `.zeroize()` for `Vec<u8>` plaintext buffers.
-* **session_crypto**: Uses `HashMap<Arc<str>, SessionCrypto>` — lookups accept `&str` via `Borrow<str>` impl.
 
 ---
 

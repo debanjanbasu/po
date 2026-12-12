@@ -6,7 +6,6 @@ use std::{
 };
 
 use anyhow::{Result, anyhow, bail, ensure};
-use bytes::Bytes;
 use tokio::sync::Mutex;
 use veilid_core::{BareSharedSecret, CryptoKind, SharedSecret, VALID_CRYPTO_KINDS};
 
@@ -23,9 +22,7 @@ use crate::{
 
 pub mod cleanup;
 
-pub use cleanup::{
-    CLEANUP_TABLE, delete_all_user_data, is_cleanup_pending, retry_incomplete_cleanups,
-};
+pub use cleanup::delete_all_user_data;
 
 pub const USER_TABLE: &str = "po_users";
 pub const USER_TABLE_COLS: u32 = 3;
@@ -41,19 +38,6 @@ pub(super) const PIN_ATTEMPTS_PREFIX: &[u8] = b"pin_attempts:";
 pub(super) const PAIRING_ATTEMPTS_PREFIX: &[u8] = b"pairing_attempts:";
 pub(super) const PASSWORD_ATTEMPTS_PREFIX: &[u8] = b"password_attempts:";
 
-/// Fixed width of the suffix an append-only attempt row adds to its identity
-/// key: an 8-byte big-endian attempt timestamp, so byte order is age order, and
-/// 4 random bytes, so two processes failing in the same second write distinct
-/// rows instead of overwriting one another's.
-const ATTEMPT_TOKEN_LEN: usize = 12;
-/// Marker value for an attempt row; the timestamp lives in the key.
-const ATTEMPT_ROW_VALUE: &[u8] = &[1];
-/// Rows retained per identity, past [`super::password::exponential_cooldown_secs`]'s
-/// saturation point (`1 << 10` from the 11th threshold multiple): keeping more
-/// cannot change a cooldown, and the cap bounds the scan every attempt makes.
-const fn attempt_row_cap() -> usize {
-    config::pin_gate::LOCKOUT_THRESHOLD as usize * 12
-}
 
 fn is_supported_theme(theme: &str) -> bool {
     matches!(theme, "system" | "light" | "dark")
@@ -89,9 +73,6 @@ pub async fn load_matching_user(username: &str, account_id: &str) -> Result<Opti
     else {
         return Ok(None);
     };
-    if cleanup::is_cleanup_pending(account_id).await? {
-        return Ok(None);
-    }
     Ok(Some(user))
 }
 
@@ -218,18 +199,14 @@ pub enum AttemptOutcome {
 
 /// Runs one verification attempt under durable brute-force gating.
 ///
-/// Loads the attempt state for `key`, refuses while locked out, runs `verify`,
-/// then records the failure as an append-only row (locking at the threshold) or
-/// clears every row on success.
-///
-/// The caller holding the per-user store lock keeps *this* process's attempts
-/// ordered; the append-only rows are what make attempts from *other* processes
-/// count too — an incremented counter row would let two processes read the same
-/// count and overwrite each other's increment.
+/// The per-key store lock serializes the read-modify-write of the single
+/// `{count, locked_until}` row for `key`, so attempts count exactly once
+/// per process and across processes sharing the lock key.
 pub async fn gated_attempt(
     key: &[u8],
     verify: impl AsyncFnOnce() -> Result<bool>,
 ) -> Result<AttemptOutcome> {
+    let _lock = lock_store(key).await;
     let now = now_epoch_secs();
     let state = load_attempt_state_by_key(key).await?;
     if state.locked_until > now {
@@ -238,15 +215,10 @@ pub async fn gated_attempt(
             until: state.locked_until,
         });
     }
-
     if verify().await? {
         clear_attempt_state_by_key(key).await?;
         return Ok(AttemptOutcome::Verified);
     }
-
-    // Record before returning: the row is the attempt, written under a key no
-    // other process can collide with, so two processes that both read the same
-    // count and both fail each add one row and both are counted.
     let state = record_attempt(key, now).await?;
     if state.locked_until > now {
         return Ok(AttemptOutcome::Locked {
@@ -285,68 +257,7 @@ pub struct PinAttemptState {
     pub locked_until: u64,
 }
 
-/// Loads one attempt row's value.
-async fn load_attempt_row(table: &Table, key: &[u8]) -> Result<Option<Vec<u8>>> {
-    Ok(table
-        .load_opt(SESSION_COL, key)
-        .await?
-        .map(|bytes| bytes.to_vec()))
-}
-
-/// Stores one attempt row's value under the session table key.
-async fn store_attempt_row(table: &Table, key: &[u8], value: &[u8]) -> Result<()> {
-    table.store(SESSION_COL, key, value).await
-}
-
-/// Deletes one attempt row under the session table key.
-async fn delete_attempt_row(table: &Table, key: &[u8]) -> Result<()> {
-    table.delete(SESSION_COL, key).await
-}
-
-/// Reads the attempt rows for `key`, oldest first.
-///
-/// A row belongs to `key` iff it is exactly `key ‖ ATTEMPT_TOKEN_LEN` bytes: the
-/// token is fixed-width, so a different identity could only masquerade by being
-/// a strict prefix of this one *and* having the same total length — impossible
-/// unless it is this key (an equal-length identity cannot be a strict prefix).
-async fn attempt_rows(table: &Table, key: &[u8]) -> Result<Vec<(u64, Vec<u8>)>> {
-    let mut rows = Vec::new();
-    for candidate in table.raw().get_keys(SESSION_COL).await? {
-        if candidate.len() == key.len() + ATTEMPT_TOKEN_LEN && candidate.starts_with(key) {
-            let ts = u64::from_be_bytes(candidate[key.len()..key.len() + 8].try_into()?);
-            rows.push((ts, candidate.to_vec()));
-        }
-    }
-    rows.sort_by_key(|(ts, _)| *ts);
-    Ok(rows)
-}
-
-/// Records one failed attempt for `key` under a key no other process can collide
-/// with, trims rows past the cap, and returns the merged state.
-///
-/// Rows are only ever added, so two processes that both read count `n` and both
-/// fail write two rows: the count is the number of rows, and no attempt is lost.
-/// The pre-append-only counter row — read, never written, by
-/// [`load_attempt_state_by_key`] — stays untouched.
-async fn record_attempt(key: &[u8], now: u64) -> Result<PinAttemptState> {
-    let mut token = [0u8; ATTEMPT_TOKEN_LEN];
-    token[..8].copy_from_slice(&now.to_be_bytes());
-    token[8..].copy_from_slice(&get_cached_crypto_system().await?.random_nonce().bytes()[..4]);
-    let mut row = key.to_vec();
-    row.extend_from_slice(&token);
-
-    let table = session_table().await?;
-    store_attempt_row(&table, &row, ATTEMPT_ROW_VALUE).await?;
-
-    let mut rows = attempt_rows(&table, key).await?;
-    while rows.len() > attempt_row_cap() {
-        let (_, stale) = rows.remove(0);
-        delete_attempt_row(&table, &stale).await?;
-    }
-    attempt_state(key, &rows).await
-}
-
-/// Cooldown window an attempt at `ts` puts a count of `count` under, or 0.
+/// Cooldown an attempt at `ts` puts a count of `count` under, or 0.
 fn locked_until_for(count: u32, ts: u64) -> u64 {
     let cooldown = super::password::exponential_cooldown_secs(count);
     if cooldown > 0 && count.is_multiple_of(config::pin_gate::LOCKOUT_THRESHOLD) {
@@ -356,16 +267,12 @@ fn locked_until_for(count: u32, ts: u64) -> u64 {
     }
 }
 
-/// Merges the legacy in-place counter row with the append-only rows for `key`.
-///
-/// The legacy row — `{prefix}:{identity}`, `count ‖ locked_until` — is read
-/// until no build that writes it can be in the field *and*
-/// [`config::pin_gate::MAX_COOLDOWN_SECS`] has elapsed since the last write:
-/// dropping the read early would silently reset a lockout that is currently in
-/// force, which would turn this fix into a regression.
-async fn attempt_state(key: &[u8], rows: &[(u64, Vec<u8>)]) -> Result<PinAttemptState> {
-    let legacy = load_attempt_row(&session_table().await?, key).await?;
-    let mut state = legacy.map_or_else(PinAttemptState::default, |bytes| PinAttemptState {
+async fn load_attempt_state_by_key(key: &[u8]) -> Result<PinAttemptState> {
+    let table = session_table().await?;
+    let Some(bytes) = table.load_opt(SESSION_COL, key).await? else {
+        return Ok(PinAttemptState::default());
+    };
+    Ok(PinAttemptState {
         count: bytes
             .get(..4)
             .and_then(|b| b.try_into().ok())
@@ -374,12 +281,7 @@ async fn attempt_state(key: &[u8], rows: &[(u64, Vec<u8>)]) -> Result<PinAttempt
             .get(4..12)
             .and_then(|b| b.try_into().ok())
             .map_or(0, u64::from_le_bytes),
-    });
-    for &(ts, _) in rows {
-        state.count = state.count.saturating_add(1);
-        state.locked_until = state.locked_until.max(locked_until_for(state.count, ts));
-    }
-    Ok(state)
+    })
 }
 
 async fn load_attempt_state_by_key(key: &[u8]) -> Result<PinAttemptState> {
@@ -388,14 +290,8 @@ async fn load_attempt_state_by_key(key: &[u8]) -> Result<PinAttemptState> {
     attempt_state(key, &rows).await
 }
 
-/// Deletes the legacy counter row and every attempt row for `key`.
 async fn clear_attempt_state_by_key(key: &[u8]) -> Result<()> {
-    let table = session_table().await?;
-    delete_attempt_row(&table, key).await?;
-    for (_, row) in attempt_rows(&table, key).await? {
-        delete_attempt_row(&table, &row).await?;
-    }
-    Ok(())
+    session_table().await?.delete(SESSION_COL, key).await
 }
 
 /// Loads persisted PIN brute-force state for a given username.

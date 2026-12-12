@@ -1,12 +1,11 @@
 //! Post-registration onboarding wizard.
-//! Consolidates form state into a single signal for simplicity and performance.
 
 use std::rc::Rc;
 
 use dioxus::{html::MountedData, prelude::*};
 
 use crate::{
-    components::shared::CenteredPage,
+    components::shared::{CenteredPage, FormFieldHandle, apply_form_input, use_form_field_manual},
     helpers::spawn,
     session::{
         epoch::SessionGuard,
@@ -19,15 +18,6 @@ use crate::{
         validation::{input_to_yyyymmdd, validate_dob, validate_pin_msg, yyyymmdd_to_input},
     },
 };
-
-/// Accumulated form state for the four-step onboarding wizard.
-struct OnboardingDraft {
-    dob: String,
-    dob_confirmed: bool,
-    pin: String,
-    terms: bool,
-    biometric_verified: bool,
-}
 
 #[component]
 pub fn PostRegister() -> Element {
@@ -52,29 +42,19 @@ pub fn PostRegister() -> Element {
         return rsx! { "No session found" };
     };
 
-    let mut draft = use_signal(|| OnboardingDraft {
-        dob: yyyymmdd_to_input(dob_yyyymmdd_val),
-        dob_confirmed: dob_yyyymmdd_val != 0,
-        pin: String::new(),
-        terms: terms_accepted,
-        biometric_verified: biometrics_enabled,
-    });
-
-    let is_pin_valid =
-        use_memo(move || has_existing_pin || validate_pin_msg(&draft.read().pin).is_none());
-    let dob_error = use_memo(move || {
-        let dob_str = &draft.read().dob;
-        input_to_yyyymmdd(dob_str).and_then(validate_dob)
+    let dob = use_form_field_manual(&yyyymmdd_to_input(dob_yyyymmdd_val), true, |v: &str| {
+        input_to_yyyymmdd(v).and_then(validate_dob)
     });
     // PIN is always required as fallback; biometric is optional on top.
-    let can_continue = use_memo(move || {
-        let d = draft.read();
-        d.terms && d.dob_confirmed && dob_error().is_none() && is_pin_valid()
-    });
-
+    let pin = use_form_field_manual("", !has_existing_pin, validate_pin_msg);
+    let terms = use_signal(|| terms_accepted);
+    let dob_confirmed = use_signal(|| dob_yyyymmdd_val != 0);
+    let mut biometric_verified = use_signal(|| biometrics_enabled);
     let mut save_error = use_signal(|| None::<String>);
     let mut submitting = use_signal(|| false);
     let mut attempted_bio_prompt = use_signal(|| false);
+    let dob_input_el: Signal<Option<Rc<MountedData>>> = use_signal(|| None);
+    let pin_input_el: Signal<Option<Rc<MountedData>>> = use_signal(|| None);
 
     let (terms, dob_confirmed, biometric_verified, dob_yyyymmdd) = {
         let d = draft.read();
@@ -88,20 +68,12 @@ pub fn PostRegister() -> Element {
     let dob_confirmation_disabled = dob_yyyymmdd.is_none() || dob_error().is_some();
     let pin_valid = is_pin_valid();
 
-    // Calculate which step should be open based on progress
-    let terms_open = !terms;
-    let dob_open = terms && !dob_confirmed;
-    let pin_open = terms && dob_confirmed && !pin_valid;
-    let bio_open = terms && dob_confirmed && pin_valid && is_bio_available && !biometric_verified;
+    let terms_open = !terms();
+    let dob_open = terms() && !dob_confirmed();
+    let pin_open = terms() && dob_confirmed() && !pin_valid;
+    let bio_open =
+        terms() && dob_confirmed() && pin_valid && is_bio_available && !biometric_verified();
 
-    // When progress opens the next step, move focus into its first field so
-    // the user can keep typing without clicking (accepting terms focuses the
-    // DOB input; confirming DOB focuses the PIN input). Tracks the last
-    // auto-focused step so re-renders while a step stays open (e.g. PIN
-    // keystrokes) don't re-trigger focus.
-    let dob_input_el: Signal<Option<Rc<MountedData>>> = use_signal(|| None);
-    let pin_input_el: Signal<Option<Rc<MountedData>>> = use_signal(|| None);
-    let mut auto_focused_step = use_signal(|| None::<u8>);
     use_effect(move || {
         let (terms, dob_confirmed) = {
             let d = draft.read();
@@ -130,12 +102,6 @@ pub fn PostRegister() -> Element {
         });
     });
 
-    use_effect(move || {
-        let should_prompt = {
-            let d = draft.read();
-            d.terms && d.dob_confirmed && is_bio_available && !d.biometric_verified
-        } && is_pin_valid();
-
         if cfg!(target_arch = "wasm32") || !should_prompt || attempted_bio_prompt() {
             return;
         }
@@ -143,7 +109,7 @@ pub fn PostRegister() -> Element {
         attempted_bio_prompt.set(true);
         spawn(async move {
             if biometric::authenticate_async("Verify Identity").await {
-                draft.write().biometric_verified = true;
+                biometric_verified.set(true);
             }
         });
     });
@@ -157,22 +123,26 @@ pub fn PostRegister() -> Element {
 
             div {
                 class: "join join-vertical rounded-box shadow-md bg-base-200 w-full",
-                TermsStep { draft, open: terms_open }
+                TermsStep {
+                    terms,
+                    open: terms_open,
+                    dob_input_el,
+                }
                 DobStep {
-                    dob_error: dob_error(),
-                    dob_confirmation_disabled,
-                    draft,
+                    dob,
+                    dob_confirmed,
                     open: dob_open,
                     input_el: dob_input_el,
+                    pin_input_el,
                 }
                 PinStep {
-                    draft,
+                    pin,
                     open: pin_open,
                     input_el: pin_input_el,
                 }
                 if is_bio_available {
                     BiometricsStep {
-                        draft,
+                        verified: biometric_verified,
                         open: bio_open,
                     }
                 }
@@ -182,7 +152,7 @@ pub fn PostRegister() -> Element {
                 class: "btn btn-sm btn-secondary w-full mt-6",
                 id: "onboarding-complete-button",
                 "aria-label": "Complete setup",
-                disabled: !can_continue() || submitting(),
+                disabled: !can_continue || submitting(),
                 onclick: move |_| {
                     async move {
                         if submitting() {
@@ -190,21 +160,21 @@ pub fn PostRegister() -> Element {
                         }
                         submitting.set(true);
                         let guard = SessionGuard::capture();
-                        // C-S6: read SESSION once before draft.read() to avoid nested signal reads.
                         let (name, existing_keypair) = UserCtx::try_current()
-                            .map_or_default(|ctx| (ctx.username.to_string(), ctx.keypair));
-                        let (dob_val, pin_val, terms, bio) = {
-                            let d = draft.read();
-                            (
-                                input_to_yyyymmdd(&d.dob).unwrap_or_default(),
-                                d.pin.clone(),
-                                d.terms,
-                                d.biometric_verified,
-                            )
-                        };
+                            .map_or_default(|ctx| (ctx.username.to_string(), ctx.keypair()));
+                        let dob_val = input_to_yyyymmdd(&(dob.value)()).unwrap_or_default();
+                        let pin_val = (pin.value)();
+                        let terms_val = terms();
+                        let bio = biometric_verified();
 
-                        let pin_opt = if pin_val.is_empty() { None } else { Some(pin_val.as_str()) };
-                        match user::update_onboarding(&name, dob_val, pin_opt, terms, bio).await {
+                        let pin_opt = if pin_val.is_empty() {
+                            None
+                        } else {
+                            Some(pin_val.as_str())
+                        };
+                        match user::update_onboarding(&name, dob_val, pin_opt, terms_val, bio)
+                            .await
+                        {
                             Ok(mut updated) => {
                                 if !guard.is_current() {
                                     return;
@@ -216,10 +186,6 @@ pub fn PostRegister() -> Element {
                                     }
                                     if updated.runtime.dht_secret.is_none() {
                                         updated.runtime.dht_secret = u.runtime.dht_secret.take();
-                                    }
-                                    if updated.runtime.password_hash.is_none() {
-                                        updated.runtime.password_hash =
-                                            u.runtime.password_hash.take();
                                     }
                                     if updated.runtime.sync_pointers.is_none() {
                                         updated.runtime.sync_pointers =
@@ -257,8 +223,23 @@ pub fn PostRegister() -> Element {
     }
 }
 
+/// Move focus into a mounted input the way `ModalDialog` focuses its close
+/// button: on the element's own `MountedData`, spawned so the handler that
+/// just opened the step does not block on it.
+fn focus_input(el: &Signal<Option<Rc<MountedData>>>) {
+    if let Some(el) = el.peek().clone() {
+        spawn(async move {
+            let _ = el.set_focus(true).await;
+        });
+    }
+}
+
 #[component]
-fn TermsStep(mut draft: Signal<OnboardingDraft>, open: bool) -> Element {
+fn TermsStep(
+    mut terms: Signal<bool>,
+    open: bool,
+    dob_input_el: Signal<Option<Rc<MountedData>>>,
+) -> Element {
     rsx! {
         StepCollapse {
             title: "Terms of Service & Privacy Policy",
@@ -282,9 +263,13 @@ fn TermsStep(mut draft: Signal<OnboardingDraft>, open: bool) -> Element {
                         id: "onboarding-terms-checkbox",
                         "aria-label": "Accept terms",
                         required: true,
-                        checked: draft.read().terms,
+                        checked: terms,
                         oninput: move |ev| {
-                            draft.write().terms = ev.checked();
+                            let accepted = ev.checked();
+                            terms.set(accepted);
+                            if accepted {
+                                focus_input(&dob_input_el);
+                            }
                         },
                     }
                     "I accept the terms and conditions"
@@ -297,12 +282,15 @@ fn TermsStep(mut draft: Signal<OnboardingDraft>, open: bool) -> Element {
 
 #[component]
 fn DobStep(
-    dob_error: Option<&'static str>,
-    dob_confirmation_disabled: bool,
-    mut draft: Signal<OnboardingDraft>,
+    dob: FormFieldHandle,
+    mut dob_confirmed: Signal<bool>,
     open: bool,
     mut input_el: Signal<Option<Rc<MountedData>>>,
+    pin_input_el: Signal<Option<Rc<MountedData>>>,
 ) -> Element {
+    let dob_error = (dob.error)();
+    let dob_confirmation_disabled =
+        input_to_yyyymmdd(&(dob.value)()).is_none_or(|v| validate_dob(v).is_some());
     rsx! {
         StepCollapse {
             title: "Date of Birth",
@@ -313,12 +301,12 @@ fn DobStep(
                     id: "onboarding-dob-input",
                     "aria-label": "Date of birth",
                     required: true,
-                    value: "{draft.read().dob}",
+                    value: "{dob.value}",
                     onmounted: move |ev| input_el.set(Some(ev.data())),
                     oninput: move |ev| {
-                        let mut d = draft.write();
-                        d.dob = ev.value();
-                        d.dob_confirmed = false;
+                        apply_form_input(dob, ev.value(), move |_| {
+                            dob_confirmed.set(false);
+                        });
                     },
                 }
             }
@@ -335,10 +323,14 @@ fn DobStep(
                         id: "onboarding-dob-confirm-checkbox",
                         "aria-label": "Confirm date of birth",
                         required: true,
-                        checked: draft.read().dob_confirmed,
+                        checked: dob_confirmed,
                         disabled: dob_confirmation_disabled,
                         oninput: move |ev| {
-                            draft.write().dob_confirmed = ev.checked();
+                            let confirmed = ev.checked();
+                            dob_confirmed.set(confirmed);
+                            if confirmed {
+                                focus_input(&pin_input_el);
+                            }
                         },
                     }
                     "I confirm my date of birth"
@@ -351,7 +343,7 @@ fn DobStep(
 
 #[component]
 fn PinStep(
-    mut draft: Signal<OnboardingDraft>,
+    pin: FormFieldHandle,
     open: bool,
     mut input_el: Signal<Option<Rc<MountedData>>>,
 ) -> Element {
@@ -386,10 +378,10 @@ fn PinStep(
                         class: pin_input_class,
                         required: true,
                         pattern: "[0-9]{{6,}}",
-                        value: "{draft.read().pin}",
+                        value: "{pin.value}",
                         onmounted: move |ev| input_el.set(Some(ev.data())),
                         oninput: move |ev| {
-                            draft.write().pin = ev.value();
+                            apply_form_input(pin, ev.value(), |_| {});
                         },
                     }
                 }
@@ -402,8 +394,8 @@ fn PinStep(
 }
 
 #[component]
-fn BiometricsStep(mut draft: Signal<OnboardingDraft>, open: bool) -> Element {
-    let biometric_verified = draft.read().biometric_verified;
+fn BiometricsStep(mut verified: Signal<bool>, open: bool) -> Element {
+    let biometric_verified = verified();
     rsx! {
         StepCollapse {
             title: "Biometric Identity",
@@ -424,7 +416,7 @@ fn BiometricsStep(mut draft: Signal<OnboardingDraft>, open: bool) -> Element {
                     disabled: biometric_verified,
                     onclick: move |_| async move {
                         if biometric::authenticate_async("Verify Identity").await {
-                            draft.write().biometric_verified = true;
+                            verified.set(true);
                         }
                     },
                     span { class: "icon-[line-md--emoji-smile-twotone]" }

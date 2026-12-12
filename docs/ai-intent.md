@@ -141,10 +141,11 @@ the generalization of that pattern across the whole app:
   `IntentOutcome::NeedsConfirmation` before any action runs, and every
   non-`Done` outcome is surfaced as a toast via the shared
   `show_deep_link_notice` helper (see "Renderable outcomes" below).
-- The typed `Overlay` stack (`ACTIVE_OVERLAY` + `open_overlay`) is the intended
-  presentation target for `OpenActivity`, `OpenQrScanner`, and `ShowToast`;
-  those read-only intents currently resolve without an action until that
-  wiring lands with the AI screen.
+- The activity modal is presented through the plain
+  `ACTIVITY_MODAL_OPEN: GlobalSignal<bool>` signal
+  (`components/overlays/mod.rs`); setting it is the presentation target for
+  `OpenActivity`. `OpenQrScanner` and `ShowToast` currently resolve without
+  an action until that wiring lands with the AI screen.
 
 ## Integration with the intent-driven UI
 

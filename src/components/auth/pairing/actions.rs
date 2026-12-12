@@ -3,10 +3,10 @@
 use std::borrow::Cow;
 
 use anyhow::{Context, Result, anyhow};
-use bytes::Bytes;
 use dioxus::prelude::*;
 use thiserror::Error;
 use veilid_core::RecordKey;
+use zeroize::Zeroizing;
 
 use crate::{
     config::e2e,
@@ -50,6 +50,7 @@ pub(super) struct PreparedPairing {
     pub(super) dht_key: RecordKey,
     pub(super) app_state: AppState,
     pub(super) identity_docs: user::IdentitySeedDocs,
+    pub(super) password_hash: Zeroizing<String>,
     pub(super) run: PairingRun,
 }
 
@@ -121,7 +122,7 @@ pub(super) async fn generate_share(password: &str) -> Result<ShareGenerationResu
             return Ok(ShareGenerationResult::NotOnboarded);
         }
         let dht_key = parse_record_key(&ctx.dht_key).map_err(|_| anyhow!("Invalid DHT key"))?;
-        let keypair = ctx.keypair.context("Keypair not decrypted")?;
+        let keypair = ctx.keypair().context("Keypair not decrypted")?;
         (
             dht_key,
             keypair,
@@ -207,7 +208,7 @@ pub(super) async fn verify_publish_warning() -> Option<String> {
     let (dht_key, keypair) = {
         let ctx = UserCtx::try_current()?;
         let dht_key = parse_record_key(&ctx.dht_key).ok()?;
-        let keypair = ctx.keypair?;
+        let keypair = ctx.keypair()?;
         (dht_key, keypair)
     };
     match user::record::ensure_identity_published(&dht_key, &keypair).await {
@@ -314,13 +315,14 @@ async fn pair_device_inner(
         status_run,
         pairing_id,
     };
-    let (user, dht_key, app_state, identity_docs) =
+    let (user, dht_key, app_state, identity_docs, password_hash) =
         user::new_device_login(dht_key, keypair, account_id, password_hash, run).await?;
     Ok(PreparedPairing {
         user,
         dht_key,
         app_state,
         identity_docs,
+        password_hash,
         run,
     })
 }

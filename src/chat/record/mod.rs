@@ -8,7 +8,6 @@
 mod archive_backfill;
 mod bootstrap;
 mod catchup;
-mod failed_hydrations;
 mod feed_sync;
 mod hydrate_all;
 mod hydration;
@@ -108,11 +107,7 @@ pub fn full_conversation_subkeys(member_count: usize) -> ValueSubkeyRangeSet {
 pub use archive_backfill::{load_archive_chain, spawn_archive_backfill};
 pub use bootstrap::{bootstrap_conversation_dht, build_local_conversation};
 pub use catchup::{arm_and_catch_up, sweep_advanced_conversations, sweep_rearmed_conversation};
-pub use failed_hydrations::{
-    delete_all_for_account, retry_failed_hydrations, store_failed_hydrations,
-};
 pub use feed_sync::{load_roster, sync_conv_feed};
 pub use hydrate_all::{HYDRATION_LOAD_FAILED_KEY, hydrate_all_conversations};
 pub(in crate::chat) use hydration::decode_automerge;
-use hydration::decode_page_messages;
-pub use hydration::{hydrate_conversation, hydrate_conversation_heads};
+pub use hydration::{HydrationScope, hydrate_conversation};

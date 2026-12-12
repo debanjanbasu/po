@@ -2,10 +2,8 @@
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
-use bytes::Bytes;
 use thiserror::Error;
 use veilid_core::{KeyPair, SharedSecret};
-use zeroize::Zeroizing;
 
 use super::sync_models::SyncPointers;
 use crate::{
@@ -84,13 +82,6 @@ pub struct UserRuntime {
     /// Transient DHT secret — set during login, consumed during full admission.
     /// Never serialized to Cap'n Proto.
     pub dht_secret: Option<SharedSecret>,
-    /// Runtime-only token tying staged post-admission side effects to the
-    /// credential or pairing attempt that produced this user snapshot.
-    pub admission_id: Option<u64>,
-    /// Transient Argon2 password hash from the credential or pairing attempt
-    /// that produced this snapshot; consumed by remember-me staging so the
-    /// password is never hashed twice. Never serialized to Cap'n Proto.
-    pub password_hash: Option<Zeroizing<String>>,
 }
 
 /// Local user profile, stored as packed Cap'n Proto in Veilid's table store.
@@ -206,8 +197,6 @@ impl User {
                 keypair: Some(keypair),
                 sync_pointers: None,
                 dht_secret: None,
-                admission_id: None,
-                password_hash: None,
             },
         }
     }

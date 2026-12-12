@@ -9,7 +9,7 @@ use crate::{
     user::{
         CURRENT_CRYPTO_VERSION, User, generate_account_id, load_user,
         password_rotation::recover_pending_rotations,
-        session_crypto, store, store_user,
+        store, store_user,
         validation::{validate_new_password, validate_username},
     },
 };
@@ -22,7 +22,7 @@ use zeroize::Zeroizing;
 #[derive(Debug)]
 pub enum AuthOutcome {
     /// Credentials valid; keypair decrypted successfully.
-    Authenticated(Box<User>),
+    Authenticated(Box<User>, Zeroizing<String>),
     /// Password hash did not decrypt the stored keypair.
     Incorrect,
     /// No user record for the given username.
@@ -42,7 +42,7 @@ pub(in crate::user) enum LoginResult {
 
 /// Creates a new user: generates a Veilid keypair, encrypts it with the
 /// password-derived secret, and stores the result in the table store.
-pub async fn signup(username: &str, password: &str) -> Result<User> {
+pub async fn signup(username: &str, password: &str) -> Result<(User, Zeroizing<String>)> {
     if !validate_username(username) {
         bail!("Invalid username");
     }
@@ -65,8 +65,7 @@ pub async fn signup(username: &str, password: &str) -> Result<User> {
         bail!("User already exists");
     }
     store_user(&user).await?;
-    user.runtime.password_hash = Some(password_hash);
-    Ok(user)
+    Ok((user, password_hash))
 }
 
 async fn do_login(mut user: User, password_hash: &[u8]) -> Result<User, LoginResult> {
@@ -159,14 +158,16 @@ pub async fn check_credentials_gated(username: &str, password: &str) -> Result<G
             // path and correctness wins.
             let result = async {
                 let user = load_user(username).await?.ok_or(LoginResult::NotFound)?;
-                let (mut user, password_hash) = login_with_password(user, password).await?;
-                user.runtime.password_hash = Some(password_hash);
-                Ok(user)
+                let (user, password_hash) = login_with_password(user, password).await?;
+                Ok((user, password_hash))
             }
             .await;
 
             match result {
-                Ok(user) => Ok(GatedOutcome::Ran(AuthOutcome::Authenticated(Box::new(user)))),
+                Ok((user, password_hash)) => Ok(GatedOutcome::Ran(AuthOutcome::Authenticated(
+                    Box::new(user),
+                    password_hash,
+                ))),
                 Err(LoginResult::NotFound) => Ok(GatedOutcome::Ran(AuthOutcome::NotFound)),
                 Err(LoginResult::Incorrect) => Ok(GatedOutcome::Ran(AuthOutcome::Incorrect)),
                 Err(LoginResult::Other(err)) => Err(err),
@@ -196,7 +197,6 @@ pub async fn verify_password(username: &str, password: &str) -> Result<Option<()
 
 /// Attempts to auto-login a remembered user by loading a stored password hash.
 pub async fn hydrate_remembered_user() -> Result<Option<User>> {
-    store::retry_incomplete_cleanups().await?;
     recover_pending_rotations().await?;
     let Some(username) = store::load_last_active().await? else {
         return Ok(None);
@@ -244,16 +244,11 @@ pub async fn hydrate_remembered_user() -> Result<Option<User>> {
 
 pub(super) async fn try_login_with_user_optional(
     user: User,
-    username: &str,
+    _username: &str,
     password_hash: &[u8],
 ) -> Result<Option<User>> {
     match do_login(user, password_hash).await {
-        Ok(user) => {
-            if let (Some(kp), Some(secret)) = (&user.runtime.keypair, &user.runtime.dht_secret) {
-                session_crypto::set_session_crypto(username, kp.clone(), secret.clone());
-            }
-            Ok(Some(user))
-        }
+        Ok(user) => Ok(Some(user)),
         Err(LoginResult::Incorrect | LoginResult::NotFound) => Ok(None),
         Err(LoginResult::Other(err)) => Err(err),
     }

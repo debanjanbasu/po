@@ -2,7 +2,6 @@
 //! inspects, and the steady-state / pairing policy variants.
 
 use anyhow::{Error as AnyhowError, Result, anyhow, bail};
-use bytes::Bytes;
 use dioxus::logger::tracing::{debug, warn};
 use thiserror::Error;
 use veilid_core::{DHTReportScope, KeyPair, RecordKey, SharedSecret, ValueSubkeyRangeSet};

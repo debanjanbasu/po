@@ -19,13 +19,15 @@ use crate::{
     veilid::core::parse_record_key,
 };
 
-use super::hydrate_conversation;
+use super::{HydrationScope, hydrate_conversation};
 
 /// Returned by [`hydrate_all_conversations`] in place of an empty list when
 /// the `ConversationIndex` itself could not be read: the caller must treat
 /// the run as failed (nothing was attempted), not as "all conversations
-/// hydrated". Never a real conversation key, so the failed-hydration retry
-/// path rejects and drops it.
+/// hydrated". Never a real conversation key, so it can never be mistaken
+/// for an individual conversation failure. Individual failures are not
+/// persisted anywhere: the login catch-up sweep and the conversation
+/// watcher re-discover conversations that are still locally unknown.
 pub const HYDRATION_LOAD_FAILED_KEY: &str = "\0hydration-load-failed";
 
 /// Returns the conversation keys that failed to hydrate during a bulk run.
@@ -100,9 +102,10 @@ pub async fn hydrate_all_conversations(
         let task_ctx = ctx.clone();
         tasks.push(async move {
             if let Err(error) = hydrate_conversation(
-                manifest_key,
-                &conversation_record_key,
                 &task_ctx,
+                &manifest_key,
+                &conversation_record_key,
+                HydrationScope::Full,
                 guard,
             )
             .await

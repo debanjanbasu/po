@@ -9,8 +9,7 @@ use crate::{
         phase::{self as session_phase, SESSION},
     },
     sync::queue::mark_account_deleted,
-    user::{User, biometric, child_watch, identity_watch, session_crypto, store},
-    veilid::core::parse_record_key,
+    user::{User, biometric, store, watch_manager},
 };
 use anyhow::Result;
 use dioxus::prelude::ReadableExt;
@@ -71,15 +70,9 @@ async fn teardown_active_session(
         mark_account_deleted(aid);
     }
     cancel_all_watches().await;
-    child_watch::stop_all(&child_teardown).await;
-    if let Some(key_str) = dht_key
-        && let Ok(key) = parse_record_key(key_str)
-    {
-        identity_watch::stop(&teardown, &key).await;
-    }
+    watch_manager::stop_all(&teardown).await;
     peer_signal::release_local_route().await;
-    peer_signal::clear_route_cache().await;
-    (child_teardown, teardown)
+    teardown
 }
 
 /// Logs out the current user: bumps epoch to cancel in-flight sync,
@@ -87,12 +80,10 @@ async fn teardown_active_session(
 /// session, then clears all global signals.
 pub async fn log_out() -> Result<()> {
     let (username, _) = active_identity();
-    let dht_key = SESSION.peek().user().map(User::dht_key_arc);
     if let Some(name) = &username {
         // Clearing this durable restore marker is the commit point for logout.
         store::clear_last_active().await?;
         clear_collector();
-        session_crypto::clear_session_crypto(name);
         // Logout must erase the remembered credential too, not just the
         // session bits — otherwise the wrapped hash survives logout and can
         // unlock the device later without the password.
@@ -102,7 +93,7 @@ pub async fn log_out() -> Result<()> {
             store::delete_password_hash(name).await
         );
     }
-    let (_child_teardown, _teardown) = teardown_active_session(dht_key.as_deref(), None).await;
+    let _teardown = teardown_active_session(None).await;
     session_phase::clear_session();
     Ok(())
 }
@@ -114,12 +105,9 @@ pub async fn log_out() -> Result<()> {
 /// clears global signals.
 pub async fn delete_current_account() -> Result<()> {
     let (username, account_id) = active_identity();
-    let dht_key = SESSION.peek().user().map(User::dht_key_arc);
-    let (_child_teardown, _teardown) =
-        teardown_active_session(dht_key.as_deref(), account_id.as_deref()).await;
+    let _teardown = teardown_active_session(account_id.as_deref()).await;
     let cleanup = if let (Some(name), Some(aid)) = (&username, &account_id) {
         clear_collector();
-        session_crypto::clear_session_crypto(name);
         store::delete_all_user_data(name, aid).await
     } else {
         Ok(())

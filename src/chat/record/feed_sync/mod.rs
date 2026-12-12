@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Error, Result, anyhow, bail, ensure};
-use bytes::Bytes;
 use tokio::{sync::OwnedMutexGuard, try_join};
 use veilid_core::{KeyPair, RecordKey, SharedSecret};
 

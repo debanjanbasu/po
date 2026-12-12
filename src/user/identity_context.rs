@@ -5,24 +5,23 @@ use std::sync::Arc;
 
 use anyhow::{Context, Error, Result, anyhow, ensure};
 use dioxus::logger::tracing::warn;
+use dioxus::prelude::ReadableExt;
 use veilid_core::{KeyPair, RecordKey, SharedSecret};
-use zeroize::Zeroizing;
 
 use crate::{
     helpers::store_lock::lock_store,
     models::pending_operation::OpType,
     session::epoch::SessionGuard,
-    session::phase::mutate_authenticated_user,
+    session::phase::{SESSION, mutate_authenticated_user},
     storage::{
         automerge::AutomergeSyncError,
         background_errors::report_nonfatal,
         store_trait::{self, CrdtModel, LiveDoc, SyncSurface},
     },
     user::{
-        self, CURRENT_CRYPTO_VERSION, User,
-        auth::decrypt_keypair,
+        CURRENT_CRYPTO_VERSION, User,
         ctx::UserCtx,
-        store::{load_matching_user, load_password_hash_opt, store_user},
+        store::{load_matching_user, store_user},
         sync_models::FeatureId,
     },
     veilid::core::parse_record_key,
@@ -41,22 +40,24 @@ pub struct IdentityContext {
 }
 
 impl IdentityContext {
-    /// Resolve context from a stored user record.
+    /// Resolve context from the session user for `username`.
     ///
-    /// Tries verified live session crypto first; falls back to deriving the DHT
-    /// secret from the persisted password hash and decrypting the keypair from
-    /// the stored encrypted blob when no live session crypto is available. The
-    /// keypair fallback requires "remember me" to be active on this device
-    /// (so the password hash is persisted locally).
-    pub async fn for_user(username: &str) -> Result<Self> {
-        let _user_lock = lock_store(username.as_bytes()).await;
-        let user = user::load_user(username)
-            .await?
-            .ok_or_else(|| anyhow!("User not found: {username}"))?;
-        Self::from_stored_user(user).await
+    /// The session user's `runtime` is the canonical holder of the
+    /// decrypted keypair and DHT secret (installed at admission); this
+    /// returns an owned struct cloned from that state. There is no
+    /// stored-row reload or credential decrypt fallback — a caller
+    /// without an admitted session for the account fails here.
+    pub fn for_user(username: &str) -> Result<Self> {
+        let user = SESSION
+            .peek()
+            .user()
+            .filter(|u| u.username() == username)
+            .cloned()
+            .ok_or_else(|| anyhow!("No active session for user: {username}"))?;
+        Self::from_stored_user(user)
     }
 
-    pub(super) async fn from_stored_user(user: User) -> Result<Self> {
+    pub(super) fn from_stored_user(mut user: User) -> Result<Self> {
         ensure!(
             user.crypto_version() == CURRENT_CRYPTO_VERSION,
             "Unsupported account crypto version for identity access"
@@ -65,7 +66,9 @@ impl IdentityContext {
             return Err(anyhow!("User has no DHT key"));
         }
         let key = parse_record_key(user.dht_key()).map_err(|e| anyhow!("Invalid DHT key: {e}"))?;
-        let (keypair, secret) = Self::crypto_for_user(&user).await?;
+        let (keypair, secret) = Self::crypto_for_user(&user)?;
+        user.runtime.keypair = Some(keypair.clone());
+        user.runtime.dht_secret = Some(secret.clone());
         let user = Arc::new(user);
 
         Ok(Self {
@@ -76,9 +79,9 @@ impl IdentityContext {
         })
     }
 
-    pub(super) async fn crypto_for_user(user: &User) -> Result<(KeyPair, SharedSecret)> {
-        if let Some(session) = user::get_verified_session_crypto(user) {
-            return Ok((session.keypair.clone(), session.dht_secret.clone()));
+    pub(super) fn crypto_for_user(user: &User) -> Result<(KeyPair, SharedSecret)> {
+        if let (Some(keypair), Some(secret)) = (&user.runtime.keypair, &user.runtime.dht_secret) {
+            return Ok((keypair.clone(), secret.clone()));
         }
         let password_hash = Zeroizing::new(
             load_password_hash_opt(user.username())

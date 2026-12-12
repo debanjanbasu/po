@@ -81,7 +81,7 @@ pub trait SyncSurface: Default + Clone + Send + Reconcile + Hydrate + 'static {
 /// **Sync path**: automerge doc (col 1) reconciled on-demand and marked current by hashing the authoritative snapshot bytes.
 /// **Merge path**: automerge `doc.merge()` (col 1) — true CRDT semantics.
 /// **DHT path**: automerge `reconcile_write` — loads existing, reconciles, stores.
-pub trait CrdtModel: SyncSurface {
+pub trait CrdtModel: SyncSurface + Sync + 'static {
     /// Pending operation type for queue-based sync.
     const OP_TYPE: OpType;
 

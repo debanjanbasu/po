@@ -41,11 +41,11 @@ async function surfaceEntries(): Promise<SurfaceEntry[]> {
     import('./surfaces/android.ts'),
   ]);
   return [
-    { name: 'web', description: 'Playwright chromium; two isolated contexts = two peers (UI-flow coverage)', create: web.create },
-    { name: 'macos', description: 'Built macOS app; PO_INSTANCE per peer, open po:// links, screencapture', create: macos.create },
-    { name: 'ios-sim', description: 'iOS simulator via simctl (iPhone 18 Pro); SIMCTL_CHILD_* env', create: iosSim.create },
-    { name: 'ios-device', description: 'Physical iPhone via devicectl; xtool signing, DEVICECTL_CHILD_* env', create: iosDevice.create },
-    { name: 'android', description: 'Android emulator via adb (Medium_Phone AVD); seams ride the launch intent', create: android.create },
+    { name: 'web', description: 'Playwright chromium (2 contexts = 2 peers)', create: web.create },
+    { name: 'macos', description: 'Built macOS app', create: macos.create },
+    { name: 'ios-sim', description: 'iOS simulator (simctl)', create: iosSim.create },
+    { name: 'ios-device', description: 'Physical iPhone (devicectl/xtool)', create: iosDevice.create },
+    { name: 'android', description: 'Android emulator (adb)', create: android.create },
   ];
 }
 
@@ -59,11 +59,11 @@ async function surfaceEntries(): Promise<SurfaceEntry[]> {
 const SCENARIOS: ScenarioEntry[] = registry;
 
 const DECLINED = [
-  'S6 — the adb revoke toggle exists, but the ACCESS_LOCAL_NETWORK answer is dropped (MainActivity has no onRequestPermissionsResult, and the Rust check runs before the tracing subscriber exists), so there is no marker to assert on; S18 covers the LAN observability that IS reachable (`event=net_locality`)',
-  'S9 case 3 — a pairing link on a signed-in device: web has no launch-URL source, and on native the refusal is a toast with no marker',
-  'Biometric gate/toggle — the OS owns the prompt; neither the browser nor simctl can script an accept/deny result',
-  'Camera QR *scanning* — needs a live camera feed; the QR scenario covers the render+decode round trip only',
-  'Share sheet — a platform UI outside the DOM, with no observable on any surface',
+  'S6 — LAN-denial toggle has no assertable marker (S18 covers reachable LAN observability)',
+  'S9 case 3 — pairing link on a signed-in device has no launch-URL source/marker',
+  'Biometric gate/toggle — OS-owned prompt, not scriptable',
+  'Camera QR scanning — needs a live camera feed',
+  'Share sheet — platform UI outside the DOM',
 ];
 
 // -- CLI ----------------------------------------------------------------------
@@ -154,6 +154,7 @@ function listCatalog(entries: SurfaceEntry[], args: Record<string, string | bool
   for (const s of SCENARIOS) console.log(`  ${s.name.padEnd(5)} ${s.description}`);
   console.log('\nNot automated (missing seams):');
   for (const line of DECLINED) console.log(`  ${line}`);
+  console.log('\nFull catalog: docs/device-testing.md § Tandem scenario catalog');
 }
 
 // Reconcile peer letters with each surface's expectations: a surface listed

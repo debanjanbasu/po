@@ -23,7 +23,7 @@ use crate::{
     veilid::{core::parse_record_key, store},
 };
 
-use super::decode_page_messages;
+use super::hydration::decode_page_messages;
 
 pub(super) async fn load_archive_messages(
     manifest_key_str: &str,

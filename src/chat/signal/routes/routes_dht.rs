@@ -1,9 +1,15 @@
 //! Encode/decode of route-entry blobs persisted in identity-record route subkeys.
+//!
+//! The on-DHT format is unchanged: a count, then per device a length-prefixed
+//! device id, an 8-byte timestamp, and a length-prefixed route blob. Entries
+//! are resolved fresh from DHT on every send — there is no route cache and no
+//! freshness window, so a device's entry stays usable until it is replaced
+//! or pushed out by the entry cap; a dead route simply fails its send.
 
 use std::{cmp::Reverse, sync::Arc};
 
 use anyhow::{Context, Result, anyhow};
-use dioxus::logger::tracing::{debug, info};
+use dioxus::logger::tracing::debug;
 use veilid_core::{KeyPair, RecordKey};
 
 use crate::{
@@ -54,9 +60,6 @@ fn encode_route_entries(entries: &[RouteEntry]) -> Vec<u8> {
 
 fn decode_route_entries(data: &[u8], source: &str) -> Vec<RouteEntry> {
     let mut entries = Vec::new();
-    // The 4-byte count is a bare u32 field, not a length-prefixed payload, so
-    // it stays a raw read; every entry payload below goes through the shared
-    // bounds-checked readers in helpers::framing.
     let Some(count_bytes) = data.get(..4) else {
         report_nonfatal(
             "chat.signal",
@@ -81,8 +84,6 @@ fn decode_route_entries(data: &[u8], source: &str) -> Vec<RouteEntry> {
     }
     let mut pos = 4;
     for _ in 0..count {
-        // All framing goes through the shared bounds-checked readers; a
-        // truncated entry breaks the loop exactly as before.
         let Ok((id_bytes, next)) = read_u16_len_prefixed(data, pos, "route device id") else {
             break;
         };
@@ -117,7 +118,8 @@ fn decode_route_entries(data: &[u8], source: &str) -> Vec<RouteEntry> {
     entries
 }
 
-/// Read-modify-write: publish our device route blob in identity subkey 8.
+/// Read-modify-write: publish our device route blob in identity subkey 8,
+/// replacing this device's previous entry and keeping the newest siblings.
 pub(super) async fn publish_route_to_dht(
     dht_key: RecordKey,
     keypair: Option<KeyPair>,
@@ -137,10 +139,7 @@ pub(super) async fn publish_route_to_dht(
 
         let mut entries: Vec<RouteEntry> = existing
             .into_iter()
-            .filter(|e| {
-                e.device_id.as_ref() != dev_id.as_ref()
-                    && now.saturating_sub(e.timestamp) <= config::route::FRESHNESS_MS
-            })
+            .filter(|e| e.device_id.as_ref() != dev_id.as_ref())
             .collect();
 
         if entries.len() >= config::route::MAX_ENTRIES - 1 {
@@ -169,10 +168,9 @@ pub(super) async fn publish_route_to_dht(
     .await
 }
 
-/// Load all non-stale route entries for a peer from DHT subkey 8.
+/// Load every decodable route entry for a peer from DHT subkey 8.
 pub(super) async fn load_routes_from_dht(identity_key: &str) -> Result<Vec<RouteEntry>> {
     let key = parse_record_key(identity_key).context("invalid peer identity route key")?;
-    let now = now_epoch_millis();
 
     let data = store::with_record(&key, None::<&KeyPair>, |k| async move {
         match store::read_subkey_raw(&k, SUBKEY_ROUTE, true).await? {
@@ -186,9 +184,7 @@ pub(super) async fn load_routes_from_dht(identity_key: &str) -> Result<Vec<Route
 
     let data = match data {
         Ok(Some(data)) => data,
-        Ok(None) => {
-            return Ok(Vec::new());
-        }
+        Ok(None) => return Ok(Vec::new()),
         Err(e) => {
             debug!("Route subkey unreadable for {identity_key}: {e:#}");
             return Err(e).context("read peer route subkey");
@@ -199,31 +195,5 @@ pub(super) async fn load_routes_from_dht(identity_key: &str) -> Result<Vec<Route
     if decoded.is_empty() {
         return Err(anyhow!("route subkey contains no decodable entries"));
     }
-    let total = decoded.len();
-    let newest_age_ms = decoded
-        .iter()
-        .map(|e| now.saturating_sub(e.timestamp))
-        .min();
-    let fresh: Vec<RouteEntry> = decoded
-        .into_iter()
-        .filter(|e| now.saturating_sub(e.timestamp) <= config::route::FRESHNESS_MS)
-        .collect();
-    if fresh.is_empty()
-        && let Some(age_ms) = newest_age_ms
-    {
-        // Entries exist but none are fresh: the peer's devices stopped
-        // re-stamping (suspended, offline, or running a build without
-        // the route heartbeat). The age says how long ago the newest
-        // device was alive.
-        info!(
-            "All {total} route entries for {identity_key} are stale (newest {}s old)",
-            age_ms / 1000,
-        );
-    } else if fresh.len() < total {
-        debug!(
-            "Route entries for {identity_key}: {}/{total} within freshness window",
-            fresh.len(),
-        );
-    }
-    Ok(fresh)
+    Ok(decoded)
 }

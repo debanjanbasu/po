@@ -99,14 +99,15 @@ pub(super) fn PairModeSection() -> Element {
                     dht_key,
                     app_state,
                     identity_docs,
+                    password_hash,
                     run,
                 }) => {
-                    let mut user = user;
                     stage_device_login(
-                        &mut user,
+                        &user,
                         dht_key,
                         app_state,
                         identity_docs,
+                        password_hash,
                         attempt.remember_me,
                         run,
                     );

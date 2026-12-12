@@ -9,7 +9,6 @@ mod serialization;
 use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
-use bytes::Bytes;
 use tokio::try_join;
 
 use crate::{

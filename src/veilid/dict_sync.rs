@@ -10,7 +10,7 @@
 
 use anyhow::{Context, Result, bail};
 use autosurgeon::{Hydrate, Reconcile};
-use bytes::Bytes;
+use veilid_core::bytes::Bytes;
 use veilid_core::{KeyPair, RecordKey, SharedSecret};
 
 use crate::{

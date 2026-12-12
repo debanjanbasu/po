@@ -104,7 +104,7 @@ veilid-core = { git = "https://gitlab.com/debanjanbasu/veilid.git", branch = "ma
 v4l = "0.14"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Security_Credentials_UI",
     "Graphics_Imaging",
     "Media_Capture",

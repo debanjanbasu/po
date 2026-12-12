@@ -26,11 +26,11 @@
     "@tailwindcss/typography": "^0.5.20",
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^26.6.12",
-    "astro": "^7.5.0",
+    "astro": "^7.5.1",
     "daisyui": "^5.8.3",
     "oxlint": "^1.97.0",
     "oxlint-tsgolint": "^7.0.2009",
-    "playwright": "^1.65.2",
+    "playwright": "^1.66.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2"
   }

@@ -15,10 +15,8 @@ use crate::{
         router::ActiveRouter,
         startup::{hydrate_app_state_signals, run_app_init},
     },
-    chat::{invite::restore_pending_invites_for_current_session, record::retry_failed_hydrations},
-    components::{
-        ActivityBar, ActivityModal, ErrorToast, WindowChrome, overlays::WINDOW_FULLSCREEN,
-    },
+    chat::invite::restore_pending_invites_for_current_session,
+    components::{ActivityBar, ActivityModal, ErrorToast},
     compression::{recompression::spawn_recompressor, trainer::spawn_trainer},
     global_state::{Theme, theme},
     helpers::{spawn, store_lock::lock_store},
@@ -40,7 +38,6 @@ use dioxus::desktop::{
     use_wry_event_handler,
 };
 use dioxus::prelude::*;
-
 
 /// Isolated component so `document::Style` is only created once and never
 /// receives "changed props" warnings when the parent `App` re-renders.
@@ -117,7 +114,6 @@ pub fn App() -> Element {
         Theme::Dark => Some("bumblebee-dark"),
         Theme::System => None,
     });
-
 
     // Startup initialization runs in the background while routing remains live.
     use_hook(move || {

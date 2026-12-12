@@ -6,6 +6,7 @@ use anyhow::{Context, Result, anyhow};
 use dioxus::prelude::*;
 use thiserror::Error;
 use veilid_core::RecordKey;
+use veilid_core::bytes::Bytes;
 use zeroize::Zeroizing;
 
 use crate::{

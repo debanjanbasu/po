@@ -115,7 +115,14 @@ pub(super) async fn process_invite(
     manifest_key_str: &str,
     inviter_key: &RecordKey,
 ) -> Result<InviteProcessOutcome> {
-    let hydrated = hydrate_conversation_heads(&manifest_key, manifest_key_str, ctx, guard).await?;
+    let hydrated = hydrate_conversation(
+        ctx,
+        &manifest_key,
+        manifest_key_str,
+        HydrationScope::HeadsOnly,
+        guard,
+    )
+    .await?;
 
     // Hydration proves the record's writer slots back its roster; this proves
     // the roster's owner is who invited us, since a record's owner can write a

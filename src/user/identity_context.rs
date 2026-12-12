@@ -83,19 +83,15 @@ impl IdentityContext {
         if let (Some(keypair), Some(secret)) = (&user.runtime.keypair, &user.runtime.dht_secret) {
             return Ok((keypair.clone(), secret.clone()));
         }
-        let password_hash = Zeroizing::new(
-            load_password_hash_opt(user.username())
-                .await?
-                .context("No stored credential or matching session crypto for this account")?,
-        );
-        decrypt_keypair(
-            &password_hash,
-            user.account_id(),
-            user.keypair_encrypted(),
-            user.nonce(),
-        )
-        .await
-        .context("Failed to recover account crypto from the remembered credential")
+        SESSION
+            .peek()
+            .user()
+            .filter(|u| u.account_id() == user.account_id())
+            .and_then(|u| match (&u.runtime.keypair, &u.runtime.dht_secret) {
+                (Some(keypair), Some(secret)) => Some((keypair.clone(), secret.clone())),
+                _ => None,
+            })
+            .ok_or_else(|| anyhow!("No session crypto for this account; sign in to continue"))
     }
 
     /// Account ID as bytes — the standard local `TableDB` key for per-user storage.

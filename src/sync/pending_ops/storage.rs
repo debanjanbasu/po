@@ -247,11 +247,203 @@ pub(super) async fn load_all_rows() -> Result<(Vec<PendingOperation>, Vec<Pendin
             }
         }
     }
-    let table = table_store::Table::open(PENDING_OPS_TABLE, PENDING_OPS_COLS).await?;
-    Ok(load_decoded_rows_by_ids(&table, ids, col)
-        .await?
-        .into_iter()
-        .map(|(_, op)| op)
-        .filter(|op| !is_completion_marker(op) && !is_row_cleanup_marker(op))
-        .collect())
+
+    seed_next_id(max_id.saturating_add(1));
+    SEQ_COUNTER.fetch_max(max_seq.saturating_add(SEQ_RESTART_GAP), Ordering::AcqRel);
+
+    if !PRUNED.load(Ordering::Acquire) {
+        let mut rewritten: Vec<(u32, PendingOperation)> = Vec::new();
+        prune_shadowed_rows(
+            &mut pending,
+            &mut dead_letter,
+            &completion_marker_ids,
+            &mut stale,
+        );
+        prune_dedup_rows(&mut pending, &mut dead_letter, &mut stale, &mut rewritten);
+        persist_prune(&table, &stale, &rewritten).await;
+    }
+
+    let mut pending_rows: Vec<PendingOperation> = pending.into_values().collect();
+    pending_rows.sort_by_key(|op| (op.scheduled_at, op.sequence_number, op.id));
+    let mut dead_rows: Vec<PendingOperation> = dead_letter.into_values().collect();
+    dead_rows.sort_by_key(|op| op.id);
+    Ok((pending_rows, dead_rows))
+}
+
+/// Rows shadowed by a same-id completion marker (either lane) or by a
+/// same-id dead-letter row (pending lane) are stale residue.
+fn prune_shadowed_rows(
+    pending: &mut HashMap<u64, PendingOperation>,
+    dead_letter: &mut HashMap<u64, PendingOperation>,
+    completion_marker_ids: &BTreeSet<u64>,
+    stale: &mut Vec<(u32, PendingOperation)>,
+) {
+    for id in completion_marker_ids {
+        if let Some(op) = pending.remove(id) {
+            stale.push((COL_PENDING, op));
+        }
+        if let Some(op) = dead_letter.remove(id) {
+            stale.push((COL_DEAD_LETTER, op));
+        }
+    }
+    let dead_ids: Vec<u64> = dead_letter.keys().copied().collect();
+    for id in dead_ids {
+        if let Some(op) = pending.remove(&id) {
+            stale.push((COL_PENDING, op));
+        }
+    }
+}
+
+/// One row survives per dedup key: the highest (`sequence_number`, lane,
+/// id) rank, dead-letter winning ties. A feed winner absorbs every losing
+/// row's message IDs (rewritten back); a group whose feed IDs fail to
+/// decode is preserved whole rather than pruned.
+fn prune_dedup_rows(
+    pending: &mut HashMap<u64, PendingOperation>,
+    dead_letter: &mut HashMap<u64, PendingOperation>,
+    stale: &mut Vec<(u32, PendingOperation)>,
+    rewritten: &mut Vec<(u32, PendingOperation)>,
+) {
+    let mut groups: HashMap<DedupKey, Vec<(u32, u64, u64)>> = HashMap::new();
+    for op in pending.values() {
+        groups
+            .entry(dedup_key_for(op))
+            .or_default()
+            .push((COL_PENDING, op.id, op.sequence_number));
+    }
+    for op in dead_letter.values() {
+        groups.entry(dedup_key_for(op)).or_default().push((
+            COL_DEAD_LETTER,
+            op.id,
+            op.sequence_number,
+        ));
+    }
+
+    let lane = |column: u32| u8::from(column == COL_DEAD_LETTER);
+    for rows in groups.into_values() {
+        if rows.len() < 2 {
+            continue;
+        }
+        let Some(&(winner_column, winner_id, _)) = rows
+            .iter()
+            .max_by_key(|&(column, id, seq)| (*seq, lane(*column), *id))
+        else {
+            continue;
+        };
+        let winner_is_feed = if winner_column == COL_PENDING {
+            pending.get(&winner_id)
+        } else {
+            dead_letter.get(&winner_id)
+        }
+        .is_some_and(|op| op.op_type == OpType::ConvFeedSync);
+        if winner_is_feed {
+            let mut message_ids = Vec::new();
+            let mut corrupt = false;
+            for &(column, id, _) in &rows {
+                let op = if column == COL_PENDING {
+                    pending.get(&id)
+                } else {
+                    dead_letter.get(&id)
+                };
+                if let Some(op) = op {
+                    match op.conv_feed_message_ids() {
+                        Ok(ids) => message_ids.extend(ids),
+                        Err(error) => {
+                            report_nonfatal(
+                                "sync.pending_ops",
+                                "Preserving queue rows with corrupt feed message IDs",
+                                format!("op={id}: {error:#}"),
+                            );
+                            corrupt = true;
+                            break;
+                        }
+                    }
+                } else {
+                    corrupt = true;
+                    break;
+                }
+            }
+            if corrupt {
+                continue;
+            }
+            let payload = PendingOperation::conv_feed_payload(message_ids);
+            let winner_op = if winner_column == COL_PENDING {
+                pending.get_mut(&winner_id)
+            } else {
+                dead_letter.get_mut(&winner_id)
+            };
+            if let Some(op) = winner_op
+                && op.payload != payload
+            {
+                op.payload = payload;
+                rewritten.push((winner_column, op.clone()));
+            }
+        }
+        for &(column, id, _) in &rows {
+            if (column, id) == (winner_column, winner_id) {
+                continue;
+            }
+            let removed = if column == COL_PENDING {
+                pending.remove(&id)
+            } else {
+                dead_letter.remove(&id)
+            };
+            if let Some(op) = removed {
+                stale.push((column, op));
+            }
+        }
+    }
+}
+
+/// Persists one prune batch (deletions + feed-payload rewrites). On failure
+/// the rows are already excluded from this load's result; `PRUNED` stays
+/// false so the next load retries instead of needing marker fallbacks.
+async fn persist_prune(
+    table: &Table,
+    stale: &[(u32, PendingOperation)],
+    rewritten: &[(u32, PendingOperation)],
+) {
+    if stale.is_empty() && rewritten.is_empty() {
+        PRUNED.store(true, Ordering::Release);
+        return;
+    }
+    let delete_keys: Vec<_> = stale
+        .iter()
+        .map(|&(column, ref op)| (column, id_to_key(op.id)))
+        .collect();
+    let deletes: Vec<_> = delete_keys
+        .iter()
+        .map(|(column, key)| (*column, key.as_slice()))
+        .collect();
+    let store_data: Vec<(u32, [u8; 8], Vec<u8>)> = match rewritten
+        .iter()
+        .map(|&(column, ref op)| Ok((column, id_to_key(op.id), op.to_bytes()?)))
+        .collect::<Result<Vec<_>>>()
+    {
+        Ok(rows) => rows,
+        Err(error) => {
+            report_nonfatal(
+                "sync.pending_ops",
+                "Failed to serialize rewritten queue row during first-load prune; retrying on next load",
+                error,
+            );
+            return;
+        }
+    };
+    let stores: Vec<_> = store_data
+        .iter()
+        .map(|(column, key, bytes)| (*column, key.as_slice(), bytes.as_slice()))
+        .collect();
+    match table.apply_batch(&deletes, &stores).await {
+        Ok(()) => {
+            PRUNED.store(true, Ordering::Release);
+        }
+        Err(error) => {
+            report_nonfatal(
+                "sync.pending_ops",
+                "Failed to persist first-load queue prune; retrying on next load",
+                error,
+            );
+        }
+    }
 }

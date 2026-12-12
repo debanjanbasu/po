@@ -56,17 +56,9 @@ pub fn PostRegister() -> Element {
     let dob_input_el: Signal<Option<Rc<MountedData>>> = use_signal(|| None);
     let pin_input_el: Signal<Option<Rc<MountedData>>> = use_signal(|| None);
 
-    let (terms, dob_confirmed, biometric_verified, dob_yyyymmdd) = {
-        let d = draft.read();
-        (
-            d.terms,
-            d.dob_confirmed,
-            d.biometric_verified,
-            input_to_yyyymmdd(&d.dob),
-        )
-    };
-    let dob_confirmation_disabled = dob_yyyymmdd.is_none() || dob_error().is_some();
-    let pin_valid = is_pin_valid();
+    let dob_valid = input_to_yyyymmdd(&(dob.value)()).is_some_and(|v| validate_dob(v).is_none());
+    let pin_valid = has_existing_pin || validate_pin_msg(&(pin.value)()).is_none();
+    let can_continue = terms() && dob_confirmed() && dob_valid && pin_valid;
 
     let terms_open = !terms();
     let dob_open = terms() && !dob_confirmed();
@@ -75,32 +67,11 @@ pub fn PostRegister() -> Element {
         terms() && dob_confirmed() && pin_valid && is_bio_available && !biometric_verified();
 
     use_effect(move || {
-        let (terms, dob_confirmed) = {
-            let d = draft.read();
-            (d.terms, d.dob_confirmed)
-        };
-        let pin_ok = is_pin_valid();
-        let (step, el) = if terms && !dob_confirmed {
-            (1_u8, dob_input_el)
-        } else if terms && dob_confirmed && !pin_ok {
-            (2, pin_input_el)
-        } else {
-            auto_focused_step.set(None);
-            return;
-        };
-        // Subscribe (`read`, not `peek`) so a focus pending on first render
-        // still fires once the input's `onmounted` delivers the element.
-        let Some(el) = el.read().clone() else {
-            return;
-        };
-        if *auto_focused_step.peek() == Some(step) {
-            return;
-        }
-        auto_focused_step.set(Some(step));
-        spawn(async move {
-            let _ = el.set_focus(true).await;
-        });
-    });
+        let should_prompt = terms()
+            && dob_confirmed()
+            && is_bio_available
+            && !biometric_verified()
+            && (has_existing_pin || validate_pin_msg(&pin.value.read()).is_none());
 
         if cfg!(target_arch = "wasm32") || !should_prompt || attempted_bio_prompt() {
             return;

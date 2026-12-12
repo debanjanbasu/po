@@ -4,6 +4,7 @@
 use anyhow::{Context, Error as AnyhowError, Result};
 use dioxus::logger::tracing::debug;
 use thiserror::Error;
+use veilid_core::bytes::Bytes;
 use veilid_core::{
     DHTRecordReport, DHTReportScope, KeyPair, RecordKey, RoutingContext, SharedSecret, ValueData,
     ValueSubkeyRangeSet, VeilidAPIError,

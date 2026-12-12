@@ -57,14 +57,11 @@ fn active_identity() -> (Option<Arc<str>>, Option<Arc<str>>) {
     })
 }
 
-/// Holds both watch lifecycle locks across epoch-advance → stop → route release
-/// so neither identity nor child watches can be re-armed during teardown.
-async fn teardown_active_session(
-    dht_key: Option<&str>,
-    deleted_account_id: Option<&str>,
-) -> (child_watch::TeardownGuard, identity_watch::TeardownGuard) {
-    let child_teardown = child_watch::begin_teardown().await;
-    let teardown = identity_watch::begin_teardown().await;
+/// Holds the watch lifecycle lock across epoch-advance → stop → route
+/// release so neither identity nor child watches can be re-armed during
+/// teardown.
+async fn teardown_active_session(deleted_account_id: Option<&str>) -> watch_manager::TeardownGuard {
+    let teardown = watch_manager::begin_teardown().await;
     session_epoch::advance_epoch();
     if let Some(aid) = deleted_account_id {
         mark_account_deleted(aid);

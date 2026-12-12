@@ -108,7 +108,6 @@ pub async fn complete_admission(user: User) -> Result<()> {
     // only when the exact account is intentionally re-admitted.
     clear_account_deleted(user.account_id());
 
-
     // Apply staged admission effects (remember-me, pairing) BEFORE setting
     // navigation-triggering signals. Uses epoch-only guard since SESSION is
     // not yet in Authenticated state.

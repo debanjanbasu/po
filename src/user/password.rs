@@ -2,8 +2,7 @@
 use super::{
     auth::encrypt_keypair,
     password_rotation::{enqueue_pending_rotation, prepare_rotation, retry_rotation_enqueue},
-    require_user,
-    store,
+    require_user, store,
 };
 use crate::{
     config,

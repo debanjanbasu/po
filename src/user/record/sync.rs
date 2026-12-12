@@ -4,6 +4,7 @@
 use anyhow::{Error as AnyhowError, Result, anyhow, bail};
 use dioxus::logger::tracing::{debug, warn};
 use thiserror::Error;
+use veilid_core::bytes::Bytes;
 use veilid_core::{DHTReportScope, KeyPair, RecordKey, SharedSecret, ValueSubkeyRangeSet};
 
 use std::{io, time::Duration};

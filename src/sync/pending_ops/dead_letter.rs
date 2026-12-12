@@ -134,18 +134,7 @@ pub async fn retry_from_dead_letter(id: u64) -> Result<()> {
 /// reconnect re-reads, re-enqueues and re-budgets at most that many rows, not
 /// one per row ever dead-lettered.
 pub async fn retry_all_dead_letters() -> Result<u32> {
-    run_bulk_session(retry_all_dead_letters_inner()).await
-}
-
-async fn retry_all_dead_letters_inner() -> Result<u32> {
-    let snapshot_rows = list_dead_letter().await?;
-    let ids: Vec<_> = snapshot_rows.iter().map(|op| op.id).collect();
-    let snapshot = Arc::new(
-        snapshot_rows
-            .into_iter()
-            .map(|op| (op.id, op))
-            .collect::<HashMap<_, _>>(),
-    );
+    let ids: Vec<u64> = list_dead_letter().await?.iter().map(|op| op.id).collect();
     let had_ids = !ids.is_empty();
     let retried = if had_ids {
         bulk_dead_letter_op(ids, "Failed to retry dead-lettered op", |id| {
@@ -241,18 +230,7 @@ pub(super) async fn evict_overflow_dead_letters() {
 }
 
 pub async fn dismiss_all_dead_letters() -> Result<u32> {
-    run_bulk_session(dismiss_all_dead_letters_inner()).await
-}
-
-async fn dismiss_all_dead_letters_inner() -> Result<u32> {
-    let ids: Vec<u64> = indexes()
-        .read()
-        .await
-        .dead_letter
-        .entries
-        .iter()
-        .copied()
-        .collect();
+    let ids: Vec<u64> = list_dead_letter().await?.iter().map(|op| op.id).collect();
     let had_ids = !ids.is_empty();
     let dismissed = if had_ids {
         bulk_dead_letter_op(ids, "Failed to dismiss dead-lettered op", |id| {

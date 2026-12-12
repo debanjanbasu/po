@@ -24,8 +24,8 @@ pub use api::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use lifecycle::clear_pins;
 pub use lifecycle::{
-    WatchError, derive_record_key, ensure_record_with_keypair, flush_dht_record, pin_record,
-    record_owner, record_schema, unpin_record, watch_record, with_record, with_record_timeout,
+    derive_record_key, ensure_record_with_keypair, flush_dht_record, pin_record, record_owner,
+    record_schema, unpin_record, watch_record, with_record, with_record_timeout,
 };
 pub use mode::{StoreMode, decode_with_mode, store_with_mode};
 pub use pushed::{PushedValue, load_opt_preferring_push, pushed_value};

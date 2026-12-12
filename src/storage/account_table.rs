@@ -7,6 +7,7 @@
 
 use anyhow::{Error, Result};
 use futures_util::future::try_join_all;
+use veilid_core::bytes::Bytes;
 
 use crate::veilid::table_store::Table;
 

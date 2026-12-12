@@ -6,6 +6,7 @@ use anyhow::{Context, Error, Result, bail};
 use autosurgeon::Hydrate;
 use dioxus::logger::tracing::warn;
 use tokio::try_join;
+use veilid_core::bytes::Bytes;
 use veilid_core::{KeyPair, RecordKey, SharedSecret};
 
 use crate::{
@@ -412,4 +413,3 @@ async fn hydrate_conversation_heads(
         feed_metas,
     })
 }
-

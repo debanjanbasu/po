@@ -17,6 +17,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use tokio::{select, sync::Notify};
+use veilid_core::bytes::Bytes;
 
 use crate::{
     chat::{contact::ContactList, conversation::ConversationIndex},

@@ -2,6 +2,7 @@
 
 use base64::engine::{Engine, general_purpose::STANDARD};
 use dioxus::prelude::*;
+use veilid_core::bytes::Bytes;
 
 use crate::{
     components::shared::use_transient_message,

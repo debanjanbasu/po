@@ -365,17 +365,31 @@ async fn write_page_and_index(
     .await??;
 
     store::with_record(&current_archive_key, Some(&owner), |key| async move {
-        store::with_transaction(vec![key.clone()], |tx| async move {
-            ensure!(
-                tx.get_raw(&key, page_subkey).await?.is_none(),
-                "Archive page slot was claimed concurrently; retry against its current index"
-            );
-            tx.set(&key, page_subkey, page_bytes, conv_secret, None)
-                .await?;
-            tx.set(&key, 0, index_bytes, conv_secret, None).await?;
-            Ok(())
-        })
-        .await
+        ensure!(
+            store::read_subkey_raw(&key, page_subkey, true)
+                .await?
+                .is_none(),
+            "Archive page slot was claimed concurrently; retry against its current index"
+        );
+        store::store_with_mode(
+            &key,
+            page_subkey,
+            page_bytes,
+            Some(conv_secret),
+            store::StoreMode::StructuredEncrypted,
+        )
+        .await?
+        .require_written()?;
+        store::store_with_mode(
+            &key,
+            0,
+            index_bytes,
+            Some(conv_secret),
+            store::StoreMode::StructuredEncrypted,
+        )
+        .await?
+        .require_written()?;
+        Ok(())
     })
     .await?;
     Ok(())

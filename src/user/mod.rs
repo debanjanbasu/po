@@ -33,15 +33,11 @@
 //! constant domain key that encrypts/decrypts the user's Veilid `KeyPair`
 //! using AEAD — no build-time secret is involved.
 
-
 use anyhow::{Context, Result, ensure};
 use veilid_core::CryptoSystem;
 
 use crate::{
-    chat::{
-        record::arm_and_catch_up,
-        signal::{publish_local_route, start_route_heartbeat},
-    },
+    chat::{record::arm_and_catch_up, signal::publish_local_route},
     helpers::{encryption::account_id_string, store_lock::lock_store},
     nonfatal,
     session::{

@@ -1,9 +1,6 @@
 //! Account-deletion cascade: user-scoped row removal under lock.
 use crate::{
-    chat::{
-        contact::ContactList, conversation::ConversationIndex, record::delete_all_for_account,
-        storage as chat_storage,
-    },
+    chat::{contact::ContactList, conversation::ConversationIndex, storage as chat_storage},
     compression::training_queue,
     config::storage::DEVICE_TABLE,
     helpers::store_lock::{lock_store, recover_poison},
@@ -35,7 +32,6 @@ use super::{
 const STORE_CTX: &str = "models.user.store";
 const CLEANUP_LOCK_KEY: &[u8] = b"account-cleanup";
 static CLEANUP_FAILURES: LazyLock<Mutex<Vec<String>>> = LazyLock::new(|| Mutex::new(Vec::new()));
-
 
 fn report_cleanup_error(message: &'static str, details: String) {
     recover_poison(CLEANUP_FAILURES.lock()).push(format!("{message}: {details}"));
@@ -366,4 +362,3 @@ pub async fn delete_all_user_data(username: &str, account_id: &str) -> Result<()
         ))
     }
 }
-

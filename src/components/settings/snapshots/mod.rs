@@ -34,6 +34,7 @@ use crate::{
     user::ctx::UserCtx,
 };
 
+use crate::storage::backup_restore::BackupSections;
 use delete_modal::RetentionConfirmModal;
 use export::ExportSection;
 use import::{ImportMergeModal, ImportPasswordModal, ImportSection};

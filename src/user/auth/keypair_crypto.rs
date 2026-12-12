@@ -19,10 +19,7 @@ use zeroize::Zeroizing;
 ///
 /// Shared helper used by signup, pairing, and password change flows.
 /// Returns the encrypted keypair blob ready for storage.
-pub async fn encrypt_keypair(
-    keypair: &KeyPair,
-    secret: &SharedSecret,
-) -> Result<EncryptedKeypair> {
+pub async fn encrypt_keypair(keypair: &KeyPair, secret: &SharedSecret) -> Result<EncryptedKeypair> {
     crypto_system!(crypto);
     let nonce = crypto.random_nonce();
     let plaintext_bytes = Zeroizing::new(keypair.to_string().into_bytes());
@@ -90,16 +87,15 @@ pub async fn verify_backup_keypair(
     };
     drop(session);
 
-    let decrypted_keypair = if let Ok(kp) =
-        decrypt_keypair_with_secret(backup_ciphertext, backup_nonce, &session.dht_secret)
-    {
-        kp
-    } else {
-        let backup_secret =
-            derive_dht_secret_from_password(backup_password, backup_account_id).await?;
-        decrypt_keypair_with_secret(backup_ciphertext, backup_nonce, &backup_secret)
-            .map_err(|_| anyhow!("Backup keypair could not be decrypted"))?
-    };
+    let decrypted_keypair =
+        if let Ok(kp) = decrypt_keypair_with_secret(backup_ciphertext, backup_nonce, &secret) {
+            kp
+        } else {
+            let backup_secret =
+                derive_dht_secret_from_password(backup_password, backup_account_id).await?;
+            decrypt_keypair_with_secret(backup_ciphertext, backup_nonce, &backup_secret)
+                .map_err(|_| anyhow!("Backup keypair could not be decrypted"))?
+        };
 
     if decrypted_keypair != keypair {
         bail!("Backup keypair does not match this account");

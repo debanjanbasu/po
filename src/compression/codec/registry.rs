@@ -9,8 +9,10 @@ use std::{
 use anyhow::{Result, bail};
 use dioxus::logger::tracing::warn;
 use tokio::sync::{Mutex as TokioMutex, OnceCell};
+use veilid_core::bytes::Bytes;
 use zstd::zstd_safe::get_dict_id_from_dict;
 
+use super::{DictionaryError, DictionaryId, codec_pools};
 use crate::{
     compression::recompression,
     config::{compression, e2e},
@@ -18,7 +20,6 @@ use crate::{
     storage::background_errors::{ErrorSeverity, report_nonfatal_with_severity},
     veilid::table_store,
 };
-use super::{DictionaryError, DictionaryId, codec_pools};
 
 /// Embedded dictionary bytes — loaded at startup on all platforms.
 const STRUCTURED_ZDICT: &[u8] = include_bytes!("../../../assets/dict/structured.zdict");

@@ -353,7 +353,6 @@ pub fn is_open_conversation(key: &str) -> bool {
     read_manager().open_conversation.as_deref() == Some(key)
 }
 
-
 /// Cancel all active DHT watches and clear the tracked set.
 pub async fn cancel_all_watches() {
     let keys = {

@@ -7,10 +7,7 @@ use dioxus::prelude::ReadableExt;
 use veilid_core::VeilidValueChange;
 
 use crate::{
-    chat::{
-        manager::is_watched_conversation, signal::evict_routes_for_identity,
-        watcher as chat_watcher,
-    },
+    chat::{manager::is_watched_conversation, watcher as chat_watcher},
     platform::lifecycle::note_sync_activity,
     session::{epoch as session, phase::SESSION},
     user::{self, identity_layout as layout},
@@ -97,7 +94,6 @@ async fn handle_identity_change(change: Box<VeilidValueChange>) {
         };
         user::pairing_beacon::handle_watch_change(change.key.clone(), raw).await;
     }
-
 
     let core_changed = [
         layout::SUBKEY_PROFILE,

@@ -343,7 +343,6 @@ pub mod lifecycle {
     pub const STALE_AFTER_MS: u64 = 30_000;
 }
 
-
 // ── Compression ──────────────────────────────────────────────────────
 
 pub mod compression {

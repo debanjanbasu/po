@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use tokio::try_join;
+use veilid_core::bytes::Bytes;
 
 use crate::{
     helpers::async_utils::{now_epoch_millis, now_epoch_secs},

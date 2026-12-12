@@ -5,6 +5,7 @@ use std::io::Cursor;
 use anyhow::{Error, Result};
 use image::{ExtendedColorType, Luma, codecs::webp::WebPEncoder};
 use qrcode::QrCode;
+use veilid_core::bytes::Bytes;
 
 use crate::{config::e2e, helpers::spawn_blocking, platform::qr_scanner};
 

@@ -21,4 +21,3 @@ pub use post_register::PostRegister;
 
 /// Whether the activity modal is currently presented.
 pub static ACTIVITY_MODAL_OPEN: GlobalSignal<bool> = Signal::global(|| false);
-

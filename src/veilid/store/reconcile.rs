@@ -5,6 +5,7 @@ use anyhow::{Error as AnyhowError, Result, anyhow};
 use autosurgeon::Reconcile;
 use dioxus::logger::tracing::debug;
 use thiserror::Error;
+use veilid_core::bytes::Bytes;
 use veilid_core::{KeyPair, RecordKey, SharedSecret};
 
 use crate::storage::automerge::{

@@ -507,4 +507,3 @@ impl PendingOperation {
         .map(|(op, _version)| op)
     }
 }
-

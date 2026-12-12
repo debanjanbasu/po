@@ -97,36 +97,46 @@ pub async fn publish_to_dht(
     secret: &SharedSecret,
 ) -> Result<()> {
     store::with_record(identity_key, Some(keypair), |key| async move {
-        store::with_transaction(vec![key.clone()], |tx| async move {
-            compression::reload_from_tablestore().await?;
-            let version = compression::current_version();
-            if !matches!(version, DictionaryId::Content(_)) {
-                bail!("active dictionary must have a content identity");
-            }
-            let dict = compression::get_dict_arc(version)
-                .context("active dictionary bytes are missing")?;
-            let dict = Bytes::from_owner(dict);
-            let existing_raw = tx.get_raw(&key, SUBKEY_DICT_META).await?;
-            let existing = match existing_raw {
-                Some(raw) => Some(
-                    store::decode_with_mode(&raw, Some(secret), StoreMode::StructuredEncrypted)
-                        .await?,
-                ),
-                None => None,
-            };
-            let mut meta: DictMeta = match existing.clone() {
-                Some(bytes) => from_automerge_async(bytes).await?,
-                None => DictMeta::default(),
-            };
-            meta.dict_id = version.to_string();
-            let meta_bytes =
-                reconcile_to_automerge_async(existing.as_deref().map(<[u8]>::to_vec), meta).await?;
-            tx.set_encrypted_no_dict(&key, SUBKEY_DICT_BLOB, dict, secret)
-                .await?;
-            tx.set(&key, SUBKEY_DICT_META, meta_bytes, secret, None)
-                .await
-        })
-        .await
+        compression::reload_from_tablestore().await?;
+        let version = compression::current_version();
+        if !matches!(version, DictionaryId::Content(_)) {
+            bail!("active dictionary must have a content identity");
+        }
+        let dict =
+            compression::get_dict_arc(version).context("active dictionary bytes are missing")?;
+        let dict = Bytes::from_owner(dict);
+        let existing_raw = store::read_subkey_raw(&key, SUBKEY_DICT_META, true).await?;
+        let existing = match existing_raw {
+            Some(raw) => Some(
+                store::decode_with_mode(&raw, Some(secret), StoreMode::StructuredEncrypted).await?,
+            ),
+            None => None,
+        };
+        let mut meta: DictMeta = match existing.clone() {
+            Some(bytes) => from_automerge_async(bytes).await?,
+            None => DictMeta::default(),
+        };
+        meta.dict_id = version.to_string();
+        let meta_bytes =
+            reconcile_to_automerge_async(existing.as_deref().map(<[u8]>::to_vec), meta).await?;
+        store::store_with_mode(
+            &key,
+            SUBKEY_DICT_BLOB,
+            dict,
+            Some(secret),
+            StoreMode::PlainEncrypted,
+        )
+        .await?
+        .require_written()?;
+        store::store_with_mode(
+            &key,
+            SUBKEY_DICT_META,
+            meta_bytes,
+            Some(secret),
+            StoreMode::StructuredEncrypted,
+        )
+        .await?
+        .require_written()
     })
     .await
 }

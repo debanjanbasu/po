@@ -24,9 +24,9 @@ use crate::{
     user::{ctx::UserCtx, validation::validate_password_msg, verify_backup_keypair},
 };
 
-use super::{
-    plan::{RestoreMode, apply_conversations, apply_model, build_plan, verify_account_binding},
-    shared::ImportState,
+use super::shared::ImportState;
+use crate::storage::backup_restore::{
+    BackupModel, RestoreMode, apply_conversations, apply_model, build_plan, verify_account_binding,
 };
 
 const BACKUP_INPUT_ID: &str = "backup-import-file";

@@ -222,8 +222,7 @@ fn quarantine_nonce() -> u64 {
 }
 
 fn quarantine_key(index_key: &[u8], nonce: u64) -> Vec<u8> {
-    let mut key =
-        Vec::with_capacity(index_key.len() + INDEX_QUARANTINE_PREFIX.len() + 8);
+    let mut key = Vec::with_capacity(index_key.len() + INDEX_QUARANTINE_PREFIX.len() + 8);
     key.extend_from_slice(index_key);
     key.extend_from_slice(INDEX_QUARANTINE_PREFIX);
     key.extend_from_slice(&nonce.to_be_bytes());
@@ -310,7 +309,9 @@ async fn load_index_locked<T: CrdtModel>(account_key: &[u8]) -> Result<Vec<Snaps
         None => Ok(Vec::new()),
         Some(bytes) => match deserialize_index(&bytes) {
             Ok(entries) => Ok(entries),
-            Err(parse_err) => rebuild_index::<T>(&table, account_key, &ik, &bytes, &parse_err).await,
+            Err(parse_err) => {
+                rebuild_index::<T>(&table, account_key, &ik, &bytes, &parse_err).await
+            }
         },
     }
 }

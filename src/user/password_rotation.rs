@@ -12,6 +12,7 @@ use tokio::{
     sync::{OwnedRwLockReadGuard, RwLock},
     try_join,
 };
+use veilid_core::bytes::Bytes;
 use veilid_core::{BareSharedSecret, SharedSecret};
 use zeroize::Zeroizing;
 

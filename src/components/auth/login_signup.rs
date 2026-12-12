@@ -215,9 +215,7 @@ pub fn LoginSignup() -> Element {
     // NotFound submit it stays visible; after Incorrect/Error it hides so the
     // retry targets the existing account.
     let show_create = use_memo(move || match *status.read() {
-        None | Some(AuthStatus::NotFound) => {
-            (username.is_valid)() && (password.is_valid)()
-        }
+        None | Some(AuthStatus::NotFound) => (username.is_valid)() && (password.is_valid)(),
         _ => false,
     });
 
@@ -240,7 +238,6 @@ pub fn LoginSignup() -> Element {
         auth_attempt.call(attempt);
     };
 
-
     use_effect(move || {
         // A pairing payload can arrive two ways: a deep link, or the harness
         // environment seam (a device with no typing channel). Both route to
@@ -249,7 +246,6 @@ pub fn LoginSignup() -> Element {
             nav.replace(AuthRoute::Pairing);
         }
     });
-
 
     rsx! {
         CenteredPage {

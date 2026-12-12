@@ -55,7 +55,6 @@ fn use_totp_second_tick(enabled: Memo<bool>) -> Signal<u64> {
     tick
 }
 
-
 /// TOTP management page.
 #[component]
 pub fn Totp() -> Element {
@@ -391,8 +390,6 @@ fn AccountTotp() -> Element {
     }
 }
 
-
-
 #[component]
 fn TokenCard(
     /// Position in the rendered (issuer, account)-sorted list; only used for stable DOM ids.
@@ -405,22 +402,14 @@ fn TokenCard(
     let (copy_feedback, mut copy_feedback_set) = use_transient_message(SHARE_FEEDBACK_MS);
     let mut copy_error = use_signal(|| None::<ShareError>);
     let mut copying = use_signal(|| false);
-    let token_memo = use_memo(use_reactive((&token,), |(token,)| token));
-    let window = use_memo(move || {
-        let period = token_memo.read().period;
-        if !show_timing && period == 30 {
-            shared_window()
-        } else {
-            tick() / u64::from(period.max(1))
-        }
-    });
-    let code = use_memo(move || {
-        let token = token_memo.read();
-        let period_secs = u64::from(token.period.max(1));
-        token.calculate_token(window() * period_secs).ok()
-    });
-    let code_value = code();
-    let show_timing = show_timing && code_value.is_some() && token.period > 0;
+    let now = tick();
+    let code_value = (token.period > 0)
+        .then(|| {
+            let period = u64::from(token.period);
+            token.calculate_token(now - now % period).ok()
+        })
+        .flatten();
+    let copy_code = code_value.clone();
     rsx! {
         div { class: "aura aura-glow w-full",
             div { class: "card bg-base-200 shadow",

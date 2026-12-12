@@ -7,6 +7,7 @@ use std::{
 
 use anyhow::{Result, anyhow, bail, ensure};
 use tokio::sync::Mutex;
+use veilid_core::bytes::Bytes;
 use veilid_core::{BareSharedSecret, CryptoKind, SharedSecret, VALID_CRYPTO_KINDS};
 
 use crate::{
@@ -37,7 +38,6 @@ const GUEST_THEME_KEY: &[u8] = b"guest_theme";
 pub(super) const PIN_ATTEMPTS_PREFIX: &[u8] = b"pin_attempts:";
 pub(super) const PAIRING_ATTEMPTS_PREFIX: &[u8] = b"pairing_attempts:";
 pub(super) const PASSWORD_ATTEMPTS_PREFIX: &[u8] = b"password_attempts:";
-
 
 fn is_supported_theme(theme: &str) -> bool {
     matches!(theme, "system" | "light" | "dark")
@@ -284,10 +284,18 @@ async fn load_attempt_state_by_key(key: &[u8]) -> Result<PinAttemptState> {
     })
 }
 
-async fn load_attempt_state_by_key(key: &[u8]) -> Result<PinAttemptState> {
-    let table = session_table().await?;
-    let rows = attempt_rows(&table, key).await?;
-    attempt_state(key, &rows).await
+async fn record_attempt(key: &[u8], now: u64) -> Result<PinAttemptState> {
+    let mut state = load_attempt_state_by_key(key).await?;
+    state.count = state.count.saturating_add(1);
+    state.locked_until = state.locked_until.max(locked_until_for(state.count, now));
+    let mut value = Vec::with_capacity(12);
+    value.extend_from_slice(&state.count.to_le_bytes());
+    value.extend_from_slice(&state.locked_until.to_le_bytes());
+    session_table()
+        .await?
+        .store(SESSION_COL, key, &value)
+        .await?;
+    Ok(state)
 }
 
 async fn clear_attempt_state_by_key(key: &[u8]) -> Result<()> {

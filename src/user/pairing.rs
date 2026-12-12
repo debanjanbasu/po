@@ -2,8 +2,8 @@
 use super::{
     User,
     auth::{
-        RememberedSessionEffect, apply_remembered_session_effect, build_remembered_session_effect,
-        encrypt_keypair, take_matching_staged,
+        StagedAdmission, StagedDeviceLogin, apply_remembered_session_effect,
+        build_remembered_session_effect, encrypt_keypair, stage_admission, take_staged_admission,
     },
     identity_doc, load_user, store_user,
 };
@@ -92,7 +92,6 @@ pub struct IdentitySeedDocs {
     pub security: Bytes,
     pub app_state: Bytes,
 }
-
 
 async fn build_local_user(
     dht_key: &RecordKey,
@@ -319,7 +318,16 @@ pub async fn new_device_login(
     account_id: String,
     password_hash: Zeroizing<String>,
     run: PairingRun,
-) -> Result<(User, RecordKey, AppState, IdentitySeedDocs), NewDeviceLoginError> {
+) -> Result<
+    (
+        User,
+        RecordKey,
+        AppState,
+        IdentitySeedDocs,
+        Zeroizing<String>,
+    ),
+    NewDeviceLoginError,
+> {
     crypto_system!(crypto);
     let keypair_valid = crypto
         .validate_keypair(&keypair.key(), &keypair.secret())
@@ -443,18 +451,15 @@ pub fn stage_device_login(
     remember_me: bool,
     run: PairingRun,
 ) {
-    let admission_id = super::next_admission_id();
-    let remember_effect =
-        build_remembered_session_effect(user.runtime.password_hash.take(), remember_me);
-    user.runtime.admission_id = Some(admission_id);
-    *recover_poison(PENDING_DEVICE_LOGIN.lock()) = Some(PendingDeviceLogin {
+    let effect = build_remembered_session_effect(Some(password_hash), remember_me);
+    stage_admission(StagedAdmission::DeviceLogin(Box::new(StagedDeviceLogin {
         username: user.username_arc(),
         dht_key,
         app_state,
         identity_docs,
-        remember_effect,
+        effect,
         run,
-    });
+    })));
 }
 
 /// Applies a staged device-login commit for this admission attempt.
@@ -482,14 +487,14 @@ pub(super) async fn apply_pending_device_login(user: &User, guard: &SessionGuard
     pairing_sync_status::set_stage(run.status_run, PairingSyncStage::AppState);
     if let Err(e) = Box::pin(store_paired_user(user, &app_state, &identity_docs, guard)).await {
         if guard.is_current() {
-            *recover_poison(PENDING_DEVICE_LOGIN.lock()) = Some(PendingDeviceLogin {
+            stage_admission(StagedAdmission::DeviceLogin(Box::new(StagedDeviceLogin {
                 username: user.username_arc(),
                 dht_key,
                 app_state,
                 identity_docs,
-                remember_effect,
+                effect,
                 run,
-            });
+            })));
         }
         return Err(e.context("Failed to store paired user locally"));
     }

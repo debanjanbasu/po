@@ -93,13 +93,14 @@ pub async fn enqueue(mut op: PendingOperation) -> Result<()> {
         .collect();
 
     if op.op_type == OpType::ConvFeedSync {
-        // Only a feed squash needs the incumbent row's message ids.
-        let existing_op = if let Some(id) = existing {
-            load_op_opt(COL_PENDING, id).await?
-        } else {
-            None
-        };
-        let payload = merged_feed_payload(&op, existing_op.iter().chain(&dead_letters))?;
+        // Only a feed squash needs the displaced rows' message ids.
+        let payload = merged_feed_payload(
+            &op,
+            existing
+                .iter()
+                .copied()
+                .chain(dead_siblings.iter().copied()),
+        )?;
         op.payload = payload;
     }
 

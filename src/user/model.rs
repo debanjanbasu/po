@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use thiserror::Error;
+use veilid_core::bytes::Bytes;
 use veilid_core::{KeyPair, SharedSecret};
 
 use super::sync_models::SyncPointers;

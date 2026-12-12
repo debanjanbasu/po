@@ -9,6 +9,7 @@ use std::{
 use anyhow::{Context, Error, Result};
 use tokio::sync::OwnedMutexGuard;
 use veilid_core::TableDB;
+use veilid_core::bytes::Bytes;
 
 use crate::{
     compression::codec as compression,

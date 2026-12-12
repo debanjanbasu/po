@@ -22,9 +22,9 @@ pub use child_sync::pull_and_merge;
 pub(super) use dual_row::load_user_retention_policy;
 pub use dual_row::{
     COL_AUTOMERGE, COL_SNAPSHOT, DUAL_FORMAT_TABLE_COLS, LiveDoc, PullOutcome, ReservedMeta,
-    automerge_marker_key, compaction_watermark_entry, decode_snapshot, delete_row, live_doc,
-    load_automerge_current_marker, load_local, locked_live_doc, merge_remote, persist_written_doc,
-    reconcile_snapshot_sidecar, replace_local, save_local, seed_local_doc,
+    compaction_watermark_entry, decode_snapshot, delete_row, live_doc, load_local, locked_live_doc,
+    merge_remote, persist_written_doc, reconcile_snapshot_sidecar, replace_local, save_local,
+    seed_local_doc,
 };
 pub use identity_doc::{
     IDENTITY_DOC_TABLE, load_doc_bytes, merge_remote_doc, reconcile_local_doc, store_doc_bytes,

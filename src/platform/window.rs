@@ -19,7 +19,6 @@
 ))]
 use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
 
-
 /// Native window title.
 ///
 /// This is what the task bar, Alt-Tab and Mission Control show for the
@@ -68,8 +67,6 @@ fn desktop_window() -> WindowBuilder {
     // same source (absent from a release bundle, where the default applies).
     #[cfg(debug_assertions)]
     let window = window.with_always_on_top(dioxus::cli_config::always_on_top().unwrap_or(true));
-
-
 
     window
 }

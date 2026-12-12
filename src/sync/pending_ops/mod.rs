@@ -34,7 +34,10 @@ pub use dead_letter::{
     retry_from_dead_letter,
 };
 pub use flow::{complete, complete_matching, enqueue, move_to_dead_letter, update_op};
-pub use rebuild::init_indexes;
+use storage::{
+    delete_both_rows, delete_op, load_all_rows, load_op_opt, store_op, store_op_replacing,
+};
+
 pub const PENDING_OPS_TABLE: &str = "po_pending_ops";
 pub const PENDING_OPS_COLS: u32 = 2;
 pub const COL_PENDING: u32 = 0;
@@ -225,14 +228,15 @@ pub fn next_sequence_number() -> u64 {
 // Queries
 // ---------------------------------------------------------------------------
 
-
 /// Queue lengths are bounded by practical operation volume; overflow clamps.
 pub async fn queue_counts() -> (u32, u32) {
-    let indexes = indexes().read().await;
-    (
-        capnp_u32(indexes.pending.entries.len()),
-        capnp_u32(indexes.dead_letter.entries.len()),
-    )
+    match load_all_rows().await {
+        Ok((pending, dead)) => (capnp_u32(pending.len()), capnp_u32(dead.len())),
+        Err(error) => {
+            report_nonfatal("sync.pending_ops", "Failed to count queue rows", error);
+            (0, 0)
+        }
+    }
 }
 
 pub async fn list_dead_letter() -> Result<Vec<PendingOperation>> {

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Error, Result, anyhow, bail, ensure};
 use tokio::{sync::OwnedMutexGuard, try_join};
+use veilid_core::bytes::Bytes;
 use veilid_core::{KeyPair, RecordKey, SharedSecret};
 
 use crate::{

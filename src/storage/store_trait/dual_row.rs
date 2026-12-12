@@ -8,6 +8,7 @@ use anyhow::{Error, Result};
 use automerge::AutoCommit;
 use autosurgeon::{hydrate, reconcile};
 use tokio::try_join;
+use veilid_core::bytes::Bytes;
 
 use crate::{
     helpers::{
@@ -68,7 +69,6 @@ impl ReservedMeta {
     }
 }
 
-
 /// Deletes a dual-format row: snapshot, automerge doc, and every reserved
 /// metadata entry, in one `apply_batch`.
 ///
@@ -117,7 +117,6 @@ async fn load_compaction_watermark(table: &Table, key: &[u8]) -> Result<usize> {
     };
     Ok(usize::try_from(u64::from_le_bytes(word)).unwrap_or(usize::MAX))
 }
-
 
 /// Column 0: Cap'n Proto snapshot (fast zero-copy reads).
 pub const COL_SNAPSHOT: u32 = 0;

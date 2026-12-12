@@ -14,6 +14,7 @@ use crate::platform::native_call;
 use crate::{platform::with_autorelease_pool, storage::background_errors::report_nonfatal};
 use image::load_from_memory;
 use rqrr::PreparedImage;
+use veilid_core::bytes::Bytes;
 #[cfg(target_os = "linux")]
 mod linux_impl;
 #[cfg(any(target_os = "ios", target_os = "macos", target_os = "android"))]

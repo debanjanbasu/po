@@ -171,7 +171,15 @@ async fn hydrate_cold_open_conversation(
         loading_history: false,
         error: None,
     });
-    match hydrate_conversation_heads(&manifest_key, ck, ctx, signals.guard).await {
+    match hydrate_conversation(
+        ctx,
+        &manifest_key,
+        ck,
+        HydrationScope::HeadsOnly,
+        signals.guard,
+    )
+    .await
+    {
         Ok(hydrated) => {
             if !signals.is_current(ck) {
                 return;

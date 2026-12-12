@@ -3,6 +3,7 @@ use std::mem;
 
 use anyhow::{Context, Result, bail, ensure};
 use tokio::try_join;
+use veilid_core::bytes::Bytes;
 use veilid_core::{KeyPair, RecordKey, SharedSecret};
 use zeroize::Zeroizing;
 
@@ -131,34 +132,10 @@ async fn migrate_core(
     new_secret: &SharedSecret,
 ) -> Result<SyncPointers> {
     let (_, _, _, pointers, _) = try_join!(
-        reencrypt_one(
-            key,
-            layout::SUBKEY_PROFILE,
-            old_secrets,
-            new_secret,
-            true
-        ),
-        reencrypt_one(
-            key,
-            layout::SUBKEY_SECURITY,
-            old_secrets,
-            new_secret,
-            true
-        ),
-        reencrypt_one(
-            key,
-            layout::SUBKEY_APP_STATE,
-            old_secrets,
-            new_secret,
-            true
-        ),
-        reencrypt_one(
-            key,
-            layout::SUBKEY_POINTERS,
-            old_secrets,
-            new_secret,
-            true
-        ),
+        reencrypt_one(key, layout::SUBKEY_PROFILE, old_secrets, new_secret, true),
+        reencrypt_one(key, layout::SUBKEY_SECURITY, old_secrets, new_secret, true),
+        reencrypt_one(key, layout::SUBKEY_APP_STATE, old_secrets, new_secret, true),
+        reencrypt_one(key, layout::SUBKEY_POINTERS, old_secrets, new_secret, true),
         reencrypt_one(
             key,
             layout::SUBKEY_PAIRING_BEACON,

@@ -28,11 +28,12 @@ use crate::{
     session::epoch::SessionGuard,
     sync::{NETWORK_CHANGED, pending_ops::retry_all_dead_letters, queue as sync_queue},
     user::{
-        child_watch,
-        identity_watch::start,
-        watcher::{hydration_burst_active, initial_resync_pending, resync_identity},
+        watch_manager,
+        watcher::{
+            handle_dht_change, hydration_burst_active, initial_resync_pending, resync_identity,
+        },
     },
-    veilid::{change_dispatcher, network::NetworkStatus as AppNetworkStatus},
+    veilid::network::NetworkStatus as AppNetworkStatus,
 };
 
 const APP_MESSAGE_BUFFER: usize = 1024;

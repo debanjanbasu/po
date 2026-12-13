@@ -463,6 +463,32 @@ const wasmBindgenVersion = (): string => {
   return /name = "wasm-bindgen"\r?\nversion = "([^"]+)"/u.exec(lockfile)?.[1] ?? fail('Cargo.lock does not declare wasm-bindgen');
 };
 
+/** Download the pinned binaryen (wasm-opt) into dx's managed tools dir when
+ *  missing, mirroring packages/dx/src/wasm_opt.rs's release URLs. dx itself
+ *  only fetches it lazily during a web build (and silently ships the
+ *  unoptimized module when that fails), so provision it up front instead. */
+async function ensureBinaryen(tools: string, done: (msg: string) => void) {
+  const dir = join(tools, `binaryen-${BINARYEN_VERSION}`);
+  const exe = join(dir, 'bin', executableName(os, 'wasm-opt'));
+  if (existsSync(exe)) return;
+  const arch = process.arch === 'arm64' ? 'arm64' : 'x86_64';
+  const osName = os === 'darwin' ? 'macos' : os;
+  const url = `https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/binaryen-version_${BINARYEN_VERSION}-${arch}-${osName}.tar.gz`;
+  done(`installing binaryen ${BINARYEN_VERSION} (wasm-opt) from ${url}`);
+  const work = mkdtempSync(join(tmpdir(), 'dx-setup-'));
+  try {
+    const tarball = join(work, 'binaryen.tar.gz');
+    const download = await fetch(url, { signal: AbortSignal.timeout(300_000) });
+    if (!download.ok) throw new Error(`binaryen download failed: HTTP ${download.status} for ${url}`);
+    writeFileSync(tarball, Buffer.from(await download.arrayBuffer()));
+    if ((await run('tar', ['-xzf', tarball, '-C', work])).status !== 0) throw new Error(`could not extract ${tarball}`);
+    mkdirSync(tools, { recursive: true });
+    cpSync(join(work, `binaryen-version_${BINARYEN_VERSION}`), dir, { recursive: true });
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
 async function dxTooling(): Promise<void> {
   const done = tagged('dx');
   const cli = join(home, '.cargo', 'bin', os === 'win32' ? 'dx.exe' : 'dx');
@@ -489,6 +515,7 @@ async function dxTooling(): Promise<void> {
   const wasmOpt = join(tools, `binaryen-${BINARYEN_VERSION}`, 'bin', executableName(os, 'wasm-opt'));
   const esbuild = join(tools, `esbuild-${ESBUILD_VERSION}`, executableName(os, 'esbuild'));
   const tailwind = tailwindBinary();
+  await ensureBinaryen(tools, done);
   assertNoDownloadsTools([bindgen, wasmOpt, esbuild, tailwind.bin]);
 
   const expected = wasmBindgenVersion();

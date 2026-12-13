@@ -454,14 +454,57 @@ async function rustSetup(): Promise<void> {
 
 // ── dx tooling: NO_DOWNLOADS discovery and CLI/app revision coupling ────────
 
-// The locked CLI's versions: wasm-bindgen comes from this repo's Cargo.lock;
-// esbuild is pinned by packages/dx/src/esbuild.rs. Binaryen (wasm-opt) is
+// wasm-bindgen's version comes from this repo's Cargo.lock (dx requires the
+// CLI and library revisions to match). Binaryen (wasm-opt) and esbuild are
 // deliberately unpinned: latest via the system package manager is fine.
-const ESBUILD_VERSION = '0.27.3';
 const wasmBindgenVersion = (): string => {
   const lockfile = readFileSync('Cargo.lock', 'utf8');
   return /name = "wasm-bindgen"\r?\nversion = "([^"]+)"/u.exec(lockfile)?.[1] ?? fail('Cargo.lock does not declare wasm-bindgen');
 };
+
+async function ensureEsbuild(tools: string, done: (msg: string) => void) {
+  const exeName = executableName(os, 'esbuild');
+  const managed = managedToolDir(tools, 'esbuild-', exeName);
+  if (managed) return managed;
+  if (await hasCommand('esbuild')) return null;
+  done('installing latest esbuild via system package manager');
+  await installLatestViaPm('esbuild', 'esbuild', null);
+  if (await hasCommand('esbuild')) return null;
+  if (await hasCommand('npm')) {
+    done('installing latest esbuild via npm');
+    await runVisible('npm', ['install', '-g', 'esbuild@latest']);
+  }
+  return (await hasCommand('esbuild')) ? null : managedToolDir(tools, 'esbuild-', exeName);
+}
+
+/** Install the latest of a tool via brew/apt/winget, whichever the host has. */
+async function installLatestViaPm(brewPkg: string, aptPkg: string, wingetId: string | null) {
+  if (os === 'darwin' && (await hasCommand('brew'))) {
+    await brewInstall(['install', brewPkg]);
+  } else if (os === 'linux' && (await hasCommand('apt-get'))) {
+    const sudo = (await run('id', ['-u'], { quiet: true })).stdout.trim() === '0' ? [] : ['sudo', '-n'];
+    await runVisible('apt-get', [...sudo, 'install', '-y', aptPkg]);
+  } else if (os === 'win32' && wingetId !== null && (await hasCommand('winget'))) {
+    await runVisible('winget', ['install', '--id', wingetId, '--exact', '--accept-source-agreements', '--accept-package-agreements']);
+  }
+}
+
+/** A previously downloaded managed copy under tools/, if any: dirs named
+ *  with the given prefix holding the exe at their root or under bin/. */
+function managedToolDir(tools: string, prefix: string, exe: string) {
+  if (!existsSync(tools)) return null;
+  const hit = readdirSync(tools)
+    .filter((entry) => entry.startsWith(prefix))
+    .map((entry) => join(tools, entry))
+    .find((dir) => existsSync(join(dir, exe)) || existsSync(join(dir, 'bin', exe)));
+  return hit ?? null;
+}
+
+/** Absolute path of a command on PATH ('' when absent). */
+async function whichExe(name: string) {
+  const found = await run(os === 'win32' ? 'where' : 'which', [name], { quiet: true });
+  return found.stdout.trim().split('\n')[0].trim();
+}
 
 /** Ensure a wasm-opt (binaryen) is available, always latest: an existing
  *  managed copy, one already on PATH, the system package manager
@@ -471,24 +514,11 @@ const wasmBindgenVersion = (): string => {
  *  provision it up front instead. Returns the managed dir to put on PATH, or
  *  null when relying on PATH lookup. */
 async function ensureWasmOpt(tools: string, done: (msg: string) => void) {
-  const exeName = executableName(os, 'wasm-opt');
-  const managedExe = existsSync(tools)
-    ? readdirSync(tools)
-        .filter((entry) => entry.startsWith('binaryen-'))
-        .map((entry) => join(tools, entry, 'bin', exeName))
-        .find((candidate) => existsSync(candidate))
-    : undefined;
-  if (managedExe) return dirname(dirname(managedExe));
+  const managed = managedToolDir(tools, 'binaryen-', executableName(os, 'wasm-opt'));
+  if (managed) return managed;
   if (await hasCommand('wasm-opt')) return null;
   done('installing latest binaryen (wasm-opt) via system package manager');
-  if (os === 'darwin' && (await hasCommand('brew'))) {
-    await brewInstall(['install', 'binaryen']);
-  } else if (os === 'linux' && (await hasCommand('apt-get'))) {
-    const sudo = (await run('id', ['-u'], { quiet: true })).stdout.trim() === '0' ? [] : ['sudo', '-n'];
-    await runVisible('apt-get', [...sudo, 'install', '-y', 'binaryen']);
-  } else if (os === 'win32' && (await hasCommand('winget'))) {
-    await runVisible('winget', ['install', '--id', 'WebAssembly.Binaryen', '--exact', '--accept-source-agreements', '--accept-package-agreements']);
-  }
+  await installLatestViaPm('binaryen', 'binaryen', 'WebAssembly.Binaryen');
   if (await hasCommand('wasm-opt')) return null;
   const arch = process.arch === 'arm64' ? 'arm64' : 'x86_64';
   const osName = os === 'darwin' ? 'macos' : os;
@@ -538,10 +568,10 @@ async function dxTooling(): Promise<void> {
   const tools = join(dxHome(os, env, home), 'tools');
   const bindgen = join(tools, `wasm-bindgen-${wasmBindgenVersion()}`, executableName(os, 'wasm-bindgen'));
   const wasmOptDir = await ensureWasmOpt(tools, done);
-  const wasmOpt = wasmOptDir ? join(wasmOptDir, 'bin', executableName(os, 'wasm-opt')) : (await run(os === 'win32' ? 'where' : 'which', ['wasm-opt'], { quiet: true })).stdout.trim().split('\n')[0].trim();
-  const esbuild = join(tools, `esbuild-${ESBUILD_VERSION}`, executableName(os, 'esbuild'));
+  const wasmOpt = wasmOptDir ? join(wasmOptDir, 'bin', executableName(os, 'wasm-opt')) : await whichExe('wasm-opt');
+  const esbuildDir = await ensureEsbuild(tools, done);
+  const esbuild = esbuildDir ? join(esbuildDir, executableName(os, 'esbuild')) : await whichExe('esbuild');
   const tailwind = tailwindBinary();
-
   assertNoDownloadsTools([bindgen, wasmOpt, esbuild, tailwind.bin]);
 
   const expected = wasmBindgenVersion();
@@ -550,10 +580,10 @@ async function dxTooling(): Promise<void> {
     throw new Error(`managed wasm-bindgen is ${bindgenReport ?? 'unreadable'} at ${bindgen}; Cargo.lock requires ${expected}`);
   }
 
-  dxToolDirs = [tailwind.dir, npmBin, join(tools, `wasm-bindgen-${expected}`), ...(wasmOptDir ? [wasmOptDir] : []), join(tools, `esbuild-${ESBUILD_VERSION}`)].filter(
+  dxToolDirs = [tailwind.dir, npmBin, join(tools, `wasm-bindgen-${expected}`), ...(wasmOptDir ? [wasmOptDir] : []), ...(esbuildDir ? [esbuildDir] : [])].filter(
     (dir, index, dirs) => dirs.indexOf(dir) === index,
   );
-  done(`NO_DOWNLOADS ready: tailwind ${env.TAILWIND_BIN !== undefined && env.TAILWIND_BIN !== '' ? tailwind.bin : 'npm'}, wasm-bindgen ${expected}, binaryen latest, esbuild ${ESBUILD_VERSION}`);
+  done(`NO_DOWNLOADS ready: tailwind ${env.TAILWIND_BIN !== undefined && env.TAILWIND_BIN !== '' ? tailwind.bin : 'npm'}, wasm-bindgen ${expected}, binaryen latest, esbuild latest`);
 }
 
 /** The Tailwind binary dx will `which()` under NO_DOWNLOADS: an explicit

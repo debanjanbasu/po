@@ -43,6 +43,7 @@ When docs conflict with code, **code wins**. Local source is always more accurat
 See [README.md](../README.md) for the user-facing overview, architecture stack, and data directories; [docs/dht-architecture.md](dht-architecture.md) is authoritative for DHT record layouts and wire/storage behavior.
 
 **Veilid coding rules:** Follow the per-subkey encryption, compression, ownership, and allocation rules in [docs/dht-architecture.md](dht-architecture.md); do not assume all slots share one format. Features resolve child record keys via `user::record::resolve_child_key_for_id()`. `FeatureId` is a string-based newtype (`struct FeatureId(pub Arc<str>)`) — not an enum. Never allocate a per-device numeric dictionary version: trained dictionaries are identified by their content digest (`b3:<digest>`), and retired subkey 7 remains unused.
+`veilid-core` tracks the fork's `0.6.0-pre` pre-release branch (native WSS/WebTransport, outbound-only on wasm; no legacy bootstrap or protocol support). `Cargo.lock` pins the exact revision — when the branch advances, re-pin deliberately and re-verify every target (host, wasm32, iOS, Android) before committing.
 
 ## Project and Component Maps
 Use [README.md § Project Structure](../README.md#project-structure) as the authoritative directory and component map.

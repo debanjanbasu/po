@@ -43,6 +43,7 @@ use crate::{
 
 const APP_MESSAGE_BUFFER: usize = 1024;
 const ROUTE_CHANGE_BUFFER: usize = 256;
+const VALUE_CHANGE_BUFFER: usize = 1024;
 
 /// Clearable update ingress — replaced on each Veilid init cycle.
 static UPDATE_INGRESS: Mutex<Option<Arc<UpdateIngress>>> = Mutex::new(None);
@@ -57,6 +58,7 @@ struct UpdateIngress {
     /// Per-record-key `ValueChange` coalescing mailboxes (one worker per key).
     value_mailboxes: Arc<Mutex<HashMap<Arc<str>, Arc<KeyMailbox>>>>,
     value_mailbox_closed: Arc<AtomicBool>,
+    value_change_tx: mpsc::Sender<Box<VeilidValueChange>>,
 }
 
 impl UpdateIngress {
@@ -66,10 +68,14 @@ impl UpdateIngress {
         let (route_change_tx, route_change_rx) = mpsc::channel(ROUTE_CHANGE_BUFFER);
         let (attachment_tx, attachment_rx) = watch::channel(None);
         let (network_tx, network_rx) = watch::channel(None);
+        let value_mailboxes: MailboxRegistry = Arc::new(Mutex::new(HashMap::new()));
+        let value_mailbox_closed = Arc::new(AtomicBool::new(false));
+        let (value_change_tx, value_change_rx) = mpsc::channel(VALUE_CHANGE_BUFFER);
 
         spawn_app_message_worker(app_message_rx, shutdown_rx.clone());
         spawn_route_change_worker(route_change_rx, shutdown_rx.clone());
         spawn_attachment_worker(attachment_rx, shutdown_rx.clone());
+        spawn_value_change_worker(value_change_rx, shutdown_rx.clone(), value_mailboxes.clone(), value_mailbox_closed.clone());
         spawn_network_worker(network_rx, shutdown_rx);
 
         Arc::new(Self {
@@ -79,8 +85,9 @@ impl UpdateIngress {
             route_change_tx,
             attachment_tx,
             network_tx,
-            value_mailboxes: Arc::new(Mutex::new(HashMap::new())),
-            value_mailbox_closed: Arc::new(AtomicBool::new(false)),
+            value_change_tx,
+            value_mailboxes,
+            value_mailbox_closed,
         })
     }
 
@@ -120,7 +127,7 @@ impl UpdateIngress {
                     change.count,
                     change.value.is_some(),
                 );
-                self.enqueue_value_change(change);
+                try_send_or_warn(&self.value_change_tx, change, "value change");
             }
             VeilidUpdate::RouteChange(change) => {
                 try_send_or_warn(&self.route_change_tx, *change, "route change");
@@ -131,47 +138,6 @@ impl UpdateIngress {
             VeilidUpdate::Shutdown => self.shutdown(),
             VeilidUpdate::Log(_) | VeilidUpdate::AppCall(_) | VeilidUpdate::Config(_) => {}
         }
-    }
-    /// Coalesces one `ValueChange` into its record key's mailbox: dirty
-    /// subkeys union into the in-flight batch and exactly one worker per
-    /// key drains batches (see `spawn_value_worker`). The final dirty set
-    /// is never dropped (session change aside), so subscribe-then-snapshot
-    /// semantics of the watch layer are preserved.
-    fn enqueue_value_change(&self, change: Box<VeilidValueChange>) {
-        let key: Arc<str> = Arc::from(change.key.to_string().as_str());
-        let mailbox = {
-            let mut mailboxes = recover_poison(self.value_mailboxes.lock());
-            mailboxes
-                .entry(key.clone())
-                .or_insert_with(KeyMailbox::new)
-                .clone()
-        };
-        let empty_subkeys = change.subkeys.is_empty();
-        let count_zero = change.count == 0;
-        {
-            let mut batch = recover_poison(mailbox.state.lock());
-            batch.guard = SessionGuard::capture();
-            if batch.events == 0 {
-                batch.record_key = Some(change.key.clone());
-                batch.subkeys = change.subkeys.clone();
-                batch.single = Some(change);
-            } else {
-                batch.subkeys = batch.subkeys.union(&change.subkeys);
-                batch.single = None;
-            }
-            batch.saw_empty = batch.saw_empty || empty_subkeys;
-            batch.saw_count_zero = batch.saw_count_zero || count_zero;
-            batch.events = batch.events.saturating_add(1);
-        }
-        if !mailbox.running.swap(true, Ordering::AcqRel) {
-            spawn_value_worker(
-                key,
-                mailbox.clone(),
-                self.value_mailboxes.clone(),
-                self.value_mailbox_closed.clone(),
-            );
-        }
-        mailbox.notify.notify_one();
     }
 }
 
@@ -227,6 +193,71 @@ impl Default for ValueBatch {
 
 type MailboxRegistry = Arc<Mutex<HashMap<Arc<str>, Arc<KeyMailbox>>>>;
 
+/// Coalesces `ValueChange`s from the callback thread into per-key mailboxes
+/// and spawns each key's drain worker on first use. Runs as a Dioxus task
+/// (spawned at startup like the other ingress workers) because the callback
+/// thread has no Dioxus runtime — `Runtime::current()` panics there — and
+/// the dispatch handlers' futures are not `Send`, so they cannot run on
+/// tokio workers either. The final dirty set is never dropped (session
+/// change aside), preserving subscribe-then-snapshot semantics.
+fn spawn_value_change_worker(
+    mut receiver: mpsc::Receiver<Box<VeilidValueChange>>,
+    mut shutdown_rx: Receiver<bool>,
+    mailboxes: MailboxRegistry,
+    closed: Arc<AtomicBool>,
+) {
+    spawn(async move {
+        loop {
+            select! {
+                changed = shutdown_rx.changed() => {
+                    if shutdown_requested(&mut shutdown_rx, &changed) {
+                        break;
+                    }
+                }
+                maybe_change = receiver.recv() => {
+                    let Some(change) = maybe_change else {
+                        break;
+                    };
+                    let key: Arc<str> = Arc::from(change.key.to_string().as_str());
+                    let mailbox = {
+                        let mut mailboxes = recover_poison(mailboxes.lock());
+                        mailboxes
+                            .entry(key.clone())
+                            .or_insert_with(KeyMailbox::new)
+                            .clone()
+                    };
+                    let empty_subkeys = change.subkeys.is_empty();
+                    let count_zero = change.count == 0;
+                    {
+                        let mut batch = recover_poison(mailbox.state.lock());
+                        batch.guard = SessionGuard::capture();
+                        if batch.events == 0 {
+                            batch.record_key = Some(change.key.clone());
+                            batch.subkeys = change.subkeys.clone();
+                            batch.single = Some(change);
+                        } else {
+                            batch.subkeys = batch.subkeys.union(&change.subkeys);
+                            batch.single = None;
+                        }
+                        batch.saw_empty = batch.saw_empty || empty_subkeys;
+                        batch.saw_count_zero = batch.saw_count_zero || count_zero;
+                        batch.events = batch.events.saturating_add(1);
+                    }
+                    if !mailbox.running.swap(true, Ordering::AcqRel) {
+                        spawn_value_worker(
+                            key,
+                            mailbox.clone(),
+                            mailboxes.clone(),
+                            closed.clone(),
+                        );
+                    }
+                    mailbox.notify.notify_one();
+                }
+            }
+        }
+    });
+}
+
 /// One worker per record key: drains the dirty batch, dispatches it once
 /// (events arriving mid-dispatch accumulate into the next batch), and exits
 /// only on ingress shutdown, deregistering itself. Cancellation across
@@ -246,7 +277,7 @@ fn spawn_value_worker(
             }
             let batch = {
                 let mut state = recover_poison(mailbox.state.lock());
-                std::mem::replace(&mut *state, ValueBatch::default())
+                std::mem::take(&mut *state)
             };
             if batch.events == 0 || !batch.guard.is_current() {
                 continue;

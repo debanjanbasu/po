@@ -542,6 +542,19 @@ wake-ups). Two documented exceptions stay sole-writer funnels: session phase
 *values* (`session::phase` writes, then emits `SessionChanged`) and the
 pending-ops phase (`storage::sync_status::refresh_sync_status`). Waits on
 `NETWORK_CHANGED.notified()` etc. are unaffected — only the producer side moved.
+The boundary is also the wasm-worker seam: a future `DedicatedWorker` entrypoint
+installs a `MessagePort` sink instead of `GuiEventSink` and domain code is
+Threaded wasm was spiked 2026-12-13 and rejected for now: `+atomics` +
+shared memory (`.cargo/config.toml`) breaks veilid's wasm build —
+`web_transport_wasm::Error` holds `PhantomData<*mut u8>` (`!Send`/`!Sync`)
+at `webtransport.rs:269,333`. Until veilid ships wasm threading, `spawn_blocking`
+stays inline on wasm (native targets already use tokio's multi-thread
+runtime) and no COOP/COEP isolation is served. Revisit when veilid's wasm
+backend accepts `+atomics`; the wiring that was tried (rayon pool +
+threaded `spawn_blocking` behind `crossOriginIsolated`) is described in the
+`.cargo/config.toml` spike note. Poll fallbacks (`NETWORK_CHANGED` 5 s,
+hourly trainer/recompressor) are removed only after a publisher audit proves
+every replaceable wait has a `notify` source; backoff/TTL timers stay regardless.
 
 A clock site is legitimate when no observable event can exist:
 

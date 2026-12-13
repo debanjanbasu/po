@@ -16,7 +16,8 @@
 #   * camera must be allowed — `camera=()` somewhere up the chain kills the
 #     browser QR scanner.
 # No COEP/COOP isolation pair: the module has no threads (atomics are off in
-# .cargo/config.toml) and shares no memory with a worker, so cross-origin
+# .cargo/config.toml — veilid's wasm backend is single-threaded; see the
+# spike note there) and shares no memory with a worker, so cross-origin
 # isolation would only break camera/network resources.
 
 /assets/*

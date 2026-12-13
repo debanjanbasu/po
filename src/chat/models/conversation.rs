@@ -191,7 +191,7 @@ pub fn apply_typing_from_peer(conv_key: &Arc<str>, peer: Arc<str>, now: u64) {
         .entry(Arc::clone(conv_key))
         .or_default()
         .record_typing(peer, now);
-    TYPING_GENERATION.with_mut(|g| *g = g.wrapping_add(1));
+    emit(BackboneEvent::TypingGenerationBumped);
 }
 
 pub fn clear_typing_from_peer(conv_key: &str, peer: &str) {
@@ -199,7 +199,7 @@ pub fn clear_typing_from_peer(conv_key: &str, peer: &str) {
         .get_mut(conv_key)
         .is_some_and(|entry| entry.clear_peer(peer));
     if changed {
-        TYPING_GENERATION.with_mut(|g| *g = g.wrapping_add(1));
+        emit(BackboneEvent::TypingGenerationBumped);
     }
 }
 

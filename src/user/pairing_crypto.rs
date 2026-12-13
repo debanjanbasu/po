@@ -23,7 +23,6 @@ use crate::{
             encrypt_with_nonce, hash_password_for_account,
         },
         spawn_blocking,
-        store_lock::lock_store,
     },
     platform::share_urls,
     user::{
@@ -280,7 +279,6 @@ pub async fn decrypt_pairing_payload(
     let account_id = account_id_string(&account_id_bytes);
     let body = &data[header_len..];
     let attempt_key = store::pairing_attempt_key(&body[..nonce_len]);
-    let _guard = lock_store(&attempt_key).await;
 
     // Brute-force gate first: a locked-out payload must not force an Argon2
     // re-hash. The closure runs only while unlocked; it stashes the decrypt

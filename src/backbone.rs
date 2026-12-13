@@ -16,6 +16,7 @@ pub enum BackboneEvent {
     ConversationMetaRemoved(Arc<str>),
     ConversationMetaCleared,
     SessionChanged,
+    TypingGenerationBumped,
     // Payloads reserved for non-GUI sinks (e.g. worker MessagePort);
     // the GUI sink currently ignores them (see sink arms below).
     #[allow(dead_code)]
@@ -58,6 +59,10 @@ impl EventSink for GuiEventSink {
                 // Re-write the current phase so subscribers re-read it; the
                 // session slice remains the sole writer of phase values.
                 crate::session::phase::SESSION.with_mut(|phase| *phase = phase.clone());
+            }
+            BackboneEvent::TypingGenerationBumped => {
+                crate::chat::conversation::TYPING_GENERATION
+                    .with_mut(|g| *g = g.wrapping_add(1));
             }
             // Pending-ops phase (`SYNC_STATUS`) is projected by its single
             // funnel writer `storage::sync_status::refresh_sync_status`,

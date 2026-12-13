@@ -124,6 +124,10 @@ rustflags = [
 #   Safari 18.2. walrus 0.23.3 (dx) parses ReturnCall fine.
 # +atomics: veilid wasm has no thread support, and threads require COOP/COEP
 #   cross-origin isolation headers. Revisit only if veilid adds wasm threading.
+#   (Spike 2026-12-13: +atomics breaks veilid's wasm build —
+#   `web_transport_wasm::Error` holds `PhantomData<*mut u8>`, `!Send`/`!Sync`,
+#   at webtransport.rs:269,333. App `spawn_blocking` therefore stays inline
+#   on wasm; native targets already run tokio's multi-thread runtime.)
 # +wide-arithmetic (checked 2026-10): dx CLI (walrus 0.26.5 in Dioxus `main`)
 #   and wasm-bindgen 0.2.129 both use walrus 0.26+, so the only remaining
 #   blocker is browser engine support: V8/Chrome has not shipped the proposal

@@ -5,6 +5,7 @@ use tokio::sync::OwnedRwLockReadGuard;
 use veilid_core::RecordKey;
 
 use crate::{
+    backbone::{BackboneEvent, emit},
     session::epoch::SessionGuard,
     user::{
         ctx::UserCtx,
@@ -67,9 +68,20 @@ pub(super) async fn dict_only_sync() {
     let Some((identity, _crypto_lease)) = prepare_pull(&ctx, guard).await else {
         return;
     };
-    if let Err(e) = dict_sync::check_and_sync(user_key, &identity.secret).await
-        && guard.is_current()
-    {
-        store::report_nonfatal_unless_network("identity.watcher", "Dict sync check failed", &e);
+    match dict_sync::check_and_sync(user_key, &identity.secret).await {
+        Ok(()) => {
+            if guard.is_current() {
+                emit(BackboneEvent::DictUpdated(None));
+            }
+        }
+        Err(e) => {
+            if guard.is_current() {
+                store::report_nonfatal_unless_network(
+                    "identity.watcher",
+                    "Dict sync check failed",
+                    &e,
+                );
+            }
+        }
     }
 }

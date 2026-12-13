@@ -7,6 +7,7 @@
 
 pub mod ai;
 mod app;
+pub(crate) mod backbone;
 mod chat;
 mod components;
 mod compression;

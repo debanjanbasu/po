@@ -25,14 +25,13 @@ use veilid_core::{
 };
 
 use crate::{
+    backbone::{BackboneEvent, emit},
     chat::signal::{handle_app_message, handle_dead_routes, publish_local_route},
     global_state::network_status,
     helpers::{spawn, store_lock::recover_poison},
     nonfatal,
     session::epoch::SessionGuard,
-    sync::{
-        NETWORK_CHANGED, pending_ops::schedule_dead_letter_reconnect_retries, queue as sync_queue,
-    },
+    sync::{pending_ops::schedule_dead_letter_reconnect_retries, queue as sync_queue},
     user::{
         watch_manager,
         watcher::{
@@ -579,10 +578,10 @@ async fn handle_attachment(attachment: VeilidStateAttachment) {
     let was_dht_ready = network_status().peek().dht_ready();
     let now_status = AppNetworkStatus::from_attachment(&attachment);
     let now_dht_ready = now_status.dht_ready();
-    // Only write when the status actually changed.
+    // Only emit when the status actually changed.
     //
     // `NetworkStatus` carries volatile counters (uptime, median latency,
-    // peer counts). Writing it unconditionally made every subscriber
+    // peer counts). Emitting it unconditionally made every subscriber
     // re-read the signal on every attachment update — the activity bar's
     // summary memo and the conversation view's connectivity memo — even
     // when the attachment was a verbatim repeat.
@@ -596,11 +595,11 @@ async fn handle_attachment(attachment: VeilidStateAttachment) {
     // (`src/storage/mod.rs`).
     let status_changed = *network_status().peek() != now_status;
     if status_changed {
-        *network_status().write() = now_status;
+        emit(BackboneEvent::NetworkStatus(now_status));
     }
 
     // Wake background tasks and startup retry waits that react to network changes.
-    NETWORK_CHANGED.notify_waiters();
+    emit(BackboneEvent::NetworkChanged);
 
     #[cfg(any(debug_assertions, feature = "e2e-seams"))]
     locality_seam::emit();

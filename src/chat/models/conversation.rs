@@ -10,6 +10,7 @@ use autosurgeon::{Hydrate, Reconcile};
 use dioxus::prelude::{GlobalSignal, ReadableExt, Signal};
 
 use crate::{
+    backbone::{BackboneEvent, emit},
     chat::manager,
     config,
     global_state::conversation_meta,
@@ -93,35 +94,39 @@ pub struct ConversationMetaSnapshot {
     pub unread: u32,
 }
 
+fn meta_snapshot(conv_key: &str) -> Option<ConversationMetaSnapshot> {
+    conversation_meta().peek().get(conv_key).cloned()
+}
+
+fn emit_meta(conv_key: &str, snapshot: ConversationMetaSnapshot) {
+    emit(BackboneEvent::ConversationMeta(
+        Arc::from(conv_key),
+        snapshot,
+    ));
+}
+
 pub fn ensure_meta_entry(conv_key: &str) {
-    if conversation_meta().peek().contains_key(conv_key) {
-        return;
+    if meta_snapshot(conv_key).is_none() {
+        emit_meta(conv_key, ConversationMetaSnapshot::default());
     }
-    conversation_meta().with_mut(|map| {
-        map.entry(Arc::from(conv_key)).or_default();
-    });
 }
 
 pub fn clear_meta_entry(conv_key: &str) {
-    conversation_meta().write().remove(conv_key);
+    emit(BackboneEvent::ConversationMetaRemoved(Arc::from(conv_key)));
     recover_poison(TYPING_VERSIONS.lock()).remove(conv_key);
 }
 
 pub fn clear_all_meta_entries() {
-    conversation_meta().write().clear();
+    emit(BackboneEvent::ConversationMetaCleared);
     recover_poison(TYPING_VERSIONS.lock()).clear();
 }
 
 pub fn touch_last_feed_update(conv_key: &str) {
-    if !conversation_meta().peek().contains_key(conv_key) {
+    let Some(mut snap) = meta_snapshot(conv_key) else {
         return;
-    }
-    conversation_meta().with_mut(|map| {
-        if let Some(entry) = map.get_mut(conv_key) {
-            entry.last_feed_update =
-                now_epoch_millis().max(entry.last_feed_update.saturating_add(1));
-        }
-    });
+    };
+    snap.last_feed_update = now_epoch_millis().max(snap.last_feed_update.saturating_add(1));
+    emit_meta(conv_key, snap);
 }
 
 /// Writes `preview`/`unread` on a conversation's meta snapshot (C1),
@@ -134,17 +139,16 @@ pub fn update_meta_fields(
     unread_delta: Option<u32>,
     unread_set: Option<u32>,
 ) {
-    conversation_meta().with_mut(|map| {
-        let entry = map.entry(Arc::from(conv_key)).or_default();
-        if let Some(preview) = preview {
-            entry.preview = Some(preview);
-        }
-        if let Some(unread) = unread_set {
-            entry.unread = unread;
-        } else if let Some(delta) = unread_delta {
-            entry.unread = entry.unread.saturating_add(delta);
-        }
-    });
+    let mut snap = meta_snapshot(conv_key).unwrap_or_default();
+    if let Some(preview) = preview {
+        snap.preview = Some(preview);
+    }
+    if let Some(unread) = unread_set {
+        snap.unread = unread;
+    } else if let Some(delta) = unread_delta {
+        snap.unread = snap.unread.saturating_add(delta);
+    }
+    emit_meta(conv_key, snap);
 }
 
 /// The chat-list preview text for a message: control chars stripped
@@ -164,11 +168,19 @@ fn preview_text(content: &str) -> String {
 
 pub(in crate::chat) fn touch_all_last_feed_updates() {
     let now = now_epoch_millis();
-    conversation_meta().with_mut(|map| {
-        for entry in map.values_mut() {
-            entry.last_feed_update = now.max(entry.last_feed_update.saturating_add(1));
-        }
-    });
+    let snaps: Vec<(Arc<str>, ConversationMetaSnapshot)> = {
+        let map = conversation_meta().peek();
+        map.iter()
+            .map(|(key, snap)| {
+                let mut snap = snap.clone();
+                snap.last_feed_update = now.max(snap.last_feed_update.saturating_add(1));
+                (Arc::clone(key), snap)
+            })
+            .collect()
+    };
+    for (key, snap) in snaps {
+        emit(BackboneEvent::ConversationMeta(key, snap));
+    }
 }
 
 pub fn apply_typing_from_peer(conv_key: &Arc<str>, peer: Arc<str>, now: u64) {

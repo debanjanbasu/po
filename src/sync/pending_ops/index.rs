@@ -27,6 +27,7 @@ use anyhow::Result;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::{
+    backbone::{BackboneEvent, emit},
     helpers::{capnp::capnp_u32, store_lock::recover_poison},
     models::pending_operation::PendingOperation,
 };
@@ -229,6 +230,11 @@ pub(super) async fn ensure_loaded() -> Result<()> {
     let index = PendingIndex::build(&pending, &dead);
     sync_counts(&index);
     *recover_poison(INDEX.write()) = Some(index);
+    let (pending, dead_letter) = counts_cached();
+    emit(BackboneEvent::PendingOpsChanged {
+        pending,
+        dead_letter,
+    });
     Ok(())
 }
 
@@ -245,15 +251,22 @@ pub(crate) fn counts_cached() -> (u32, u32) {
 }
 
 fn with_index_mut(f: impl FnOnce(&mut PendingIndex)) {
-    let mut guard = recover_poison(INDEX.write());
-    match guard.as_mut() {
-        Some(index) => {
+    // A store racing the first load lands on disk before the index is
+    // built, so the builder's bulk read observes it — no delta needed.
+    let applied = {
+        let mut guard = recover_poison(INDEX.write());
+        guard.as_mut().is_some_and(|index| {
             f(index);
             sync_counts(index);
-        }
-        // A store racing the first load lands on disk before the index is
-        // built, so the builder's bulk read observes it — no delta needed.
-        None => {}
+            true
+        })
+    };
+    if applied {
+        let (pending, dead_letter) = counts_cached();
+        emit(BackboneEvent::PendingOpsChanged {
+            pending,
+            dead_letter,
+        });
     }
 }
 

@@ -58,6 +58,12 @@ fn FontFace() -> Element {
 
 #[component]
 pub fn App() -> Element {
+    // Install the backbone sink on first render, before the async startup
+    // spawn below can emit anything (pre-install emits are no-ops).
+    use_hook(|| {
+        crate::backbone::set_event_sink(std::sync::Arc::new(crate::backbone::GuiEventSink));
+    });
+
     #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
     {
         use_hook(move || {

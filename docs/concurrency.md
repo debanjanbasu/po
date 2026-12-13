@@ -533,6 +533,16 @@ Wait for something you can observe, not for a clock. The app's convention is a
 `SYNC_QUEUE.wake_notify` — and a timer that is only a backstop for an event that
 was *lost*. Copy that shape rather than adding a new poll loop.
 
+**Backbone → GUI notifications go through `crate::backbone`:** domain code
+(`veilid/`, `session/`, `sync/`, `chat/`, `user/`) never writes GUI
+`GlobalSignal`s directly — it calls `backbone::emit(BackboneEvent::…)` and the
+installed `GuiEventSink` (installed once in `app/shell.rs`) projects events
+onto the signals (`NETWORK_STATUS`, `CONVERSATION_META`, `NETWORK_CHANGED`
+wake-ups). Two documented exceptions stay sole-writer funnels: session phase
+*values* (`session::phase` writes, then emits `SessionChanged`) and the
+pending-ops phase (`storage::sync_status::refresh_sync_status`). Waits on
+`NETWORK_CHANGED.notified()` etc. are unaffected — only the producer side moved.
+
 A clock site is legitimate when no observable event can exist:
 
 - **Retry/backoff against the DHT.** These exist so one failure cannot become a

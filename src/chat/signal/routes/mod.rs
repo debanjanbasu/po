@@ -15,7 +15,7 @@ use std::{
 use anyhow::{Context, Error, Result};
 use dioxus::logger::tracing::{debug, info};
 use tokio::sync::RwLock;
-use veilid_core::{KeyPair, RecordKey, RouteBlob, RouteId};
+use veilid_core::{KeyPair, PrivateSpec, RecordKey, RouteBlob, RouteId, Sequencing};
 
 use crate::{
     config,
@@ -41,9 +41,17 @@ async fn create_local_route() -> Result<Vec<u8>> {
     // Bounded: on hostile networks route compilation/testing can hang
     // indefinitely, which would wedge the publish in-flight guard and
     // leave subkey 8 unwritten.
+    // PreferOrdered (Veilid 0.6 has no `PreferSequential`; PreferOrdered is
+    // the ordered preference): this single local route receives every peer
+    // signal, and Typing-after-StopTyping / NewData ordering per conversation
+    // must not invert. Explicit even though it is currently the default, so
+    // it survives a future default change. Sender proofs/durability unchanged.
     let RouteBlob { route_id, blob } = timeout(
         Duration::from_millis(config::route::CREATE_TIMEOUT_MS),
-        api.new_private_route(),
+        api.new_custom_private_route(PrivateSpec {
+            sequencing: Sequencing::PreferOrdered,
+            ..Default::default()
+        }),
     )
     .await
     .context("private route allocation timed out")??;

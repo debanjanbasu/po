@@ -7,6 +7,7 @@ use anyhow::Result;
 use dioxus::{logger::tracing::warn, prelude::*};
 
 use crate::{
+    backbone::{BackboneEvent, emit},
     chat::{conversation, invite::clear_pending_invites, session_flow, storage},
     components::overlays::deep_link_toast::clear_deep_link_toast,
     global_state::{last_active_route, nav_bar_items},
@@ -79,6 +80,7 @@ pub static SESSION: GlobalSignal<SessionPhase> = Signal::global(SessionPhase::de
 fn enter_pending(phase: SessionPhase) {
     session::advance_epoch();
     SESSION.with_mut(|s| *s = phase);
+    emit(BackboneEvent::SessionChanged);
 }
 
 /// Move to `PendingBiometric`. Advances the session epoch.
@@ -122,6 +124,7 @@ pub async fn complete_admission(user: User) -> Result<()> {
         return Ok(());
     }
     SESSION.with_mut(|s| *s = SessionPhase::Authenticated(user));
+    emit(BackboneEvent::SessionChanged);
 
     // Root-owned services survive the admission component's unmount.
     start_session_services(paired);
@@ -130,16 +133,22 @@ pub async fn complete_admission(user: User) -> Result<()> {
 
 /// Mutate the user held by the authenticated session phase.
 pub fn mutate_authenticated_user(f: impl FnOnce(&mut User)) {
+    let mut changed = false;
     SESSION.with_mut(|s| {
         if let SessionPhase::Authenticated(u) = s {
             f(u);
+            changed = true;
         }
     });
+    if changed {
+        emit(BackboneEvent::SessionChanged);
+    }
 }
 
 fn reset_to_anonymous() {
     clear_pending_admission_effects();
     SESSION.with_mut(|s| *s = SessionPhase::Anonymous);
+    emit(BackboneEvent::SessionChanged);
     clear_pending_invites();
     clear_deep_link_toast();
     clear_hydration_status();
@@ -183,11 +192,16 @@ pub fn clear_session() {
 /// session on. Does not advance the epoch: nothing was admitted, so there is
 /// nothing to invalidate.
 pub fn resolve_restore_to_anonymous() {
+    let mut changed = false;
     SESSION.with_mut(|s| {
         if matches!(s, SessionPhase::Restoring) {
             *s = SessionPhase::Anonymous;
+            changed = true;
         }
     });
+    if changed {
+        emit(BackboneEvent::SessionChanged);
+    }
 }
 
 /// Abandon second-factor (e.g. "use a different account") without

@@ -2,6 +2,7 @@
 //! scope selection, and the startup-resync latch completion.
 
 use crate::{
+    backbone::{BackboneEvent, emit},
     chat::{contact::ContactList, conversation::ConversationIndex},
     config,
     helpers::async_utils::sleep_ms,
@@ -92,19 +93,27 @@ pub(super) async fn resync_with_scope(scope: ResyncScope) -> bool {
                 ))
                 .await;
 
-                if scope == ResyncScope::Full
-                    && let Err(e) = dict_sync::check_and_sync(user_key, &identity.secret).await
-                    && store::report_nonfatal_unless_network(
-                        "identity.watcher",
-                        "Dict sync check failed",
-                        &e,
-                    )
-                    && guard.is_current()
-                {
-                    push_background_error(
-                        "identity.watcher",
-                        "Dictionary sync check failed. Compression sync may be stale.",
-                    );
+                if scope == ResyncScope::Full {
+                    match dict_sync::check_and_sync(user_key, &identity.secret).await {
+                        Ok(()) => {
+                            if guard.is_current() {
+                                emit(BackboneEvent::DictUpdated(None));
+                            }
+                        }
+                        Err(e) => {
+                            if store::report_nonfatal_unless_network(
+                                "identity.watcher",
+                                "Dict sync check failed",
+                                &e,
+                            ) && guard.is_current()
+                            {
+                                push_background_error(
+                                    "identity.watcher",
+                                    "Dictionary sync check failed. Compression sync may be stale.",
+                                );
+                            }
+                        }
+                    }
                 }
 
                 // Pointers may have appeared or migrated during the pull —

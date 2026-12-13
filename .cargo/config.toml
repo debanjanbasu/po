@@ -133,10 +133,9 @@ rustflags = [
 #   and wasm-bindgen 0.2.129 both use walrus 0.26+, so the only remaining
 #   blocker is browser engine support: V8/Chrome has not shipped the proposal
 #   yet (phase 3; only JSC + SpiderMonkey have). Unblocks when Chrome ships.
-# +relaxed-simd: toolchain-safe (walrus 0.23.3 parses it), but LLVM only emits
-#   relaxed ops via explicit intrinsics or fast-math — neither used by our
-#   code or deps, so enabling changes nothing. Revisit if a dep adopts
-#   relaxed intrinsics (cfg(target_feature = "relaxed-simd") gated).
+# +relaxed-simd: enabled 2026-12-13. Toolchain-safe (walrus parses it);
+# LLVM emits relaxed ops only via explicit intrinsics/fast-math, so today it
+# is inert, but deps gating on cfg(target_feature = "relaxed-simd") pick it up.
 # +gc / +exception-handling: Rust codegen uses neither (linear memory, abort).
 # +extended-const: no rustc codegen benefit; walrus 0.23 can't parse it anyway.
 #
@@ -149,7 +148,7 @@ rustflags = [
 # export itself for hotpatch (Thin/Fat) builds.
 [target.wasm32-unknown-unknown]
 rustflags = [
-    "-C", "target-feature=+atomics,+bulk-memory,+crt-static,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext,+simd128,+tail-call",
+    "-C", "target-feature=+atomics,+bulk-memory,+crt-static,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+relaxed-simd,+sign-ext,+simd128,+tail-call",
     "-C", "link-arg=--shared-memory",
     "-C", "link-arg=--max-memory=4294967296",
     "--cfg=web_sys_unstable_apis",

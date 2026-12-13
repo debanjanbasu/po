@@ -543,18 +543,19 @@ wake-ups). Two documented exceptions stay sole-writer funnels: session phase
 pending-ops phase (`storage::sync_status::refresh_sync_status`). Waits on
 `NETWORK_CHANGED.notified()` etc. are unaffected — only the producer side moved.
 The boundary is also the wasm-worker seam: a future `DedicatedWorker` entrypoint
-installs a `MessagePort` sink instead of `GuiEventSink` and domain code is
-Threaded wasm was spiked 2026-12-13 and rejected for now: `+atomics` +
-shared memory (`.cargo/config.toml`) breaks veilid's wasm build —
-`web_transport_wasm::Error` holds `PhantomData<*mut u8>` (`!Send`/`!Sync`)
-at `webtransport.rs:269,333`. Until veilid ships wasm threading, `spawn_blocking`
-stays inline on wasm (native targets already use tokio's multi-thread
-runtime) and no COOP/COEP isolation is served. Revisit when veilid's wasm
-backend accepts `+atomics`; the wiring that was tried (rayon pool +
-threaded `spawn_blocking` behind `crossOriginIsolated`) is described in the
-`.cargo/config.toml` spike note. Poll fallbacks (`NETWORK_CHANGED` 5 s,
-hourly trainer/recompressor) are removed only after a publisher audit proves
-every replaceable wait has a `notify` source; backoff/TTL timers stay regardless.
+installs a `MessagePort` sink instead of `GuiEventSink` and domain code is unchanged.
+
+Threaded wasm works (2026-12-13): the veilid `0.6.0-pre` fork fix (upstream MR)
+drops the fictional `Send` bounds that only compiled without `+atomics` —
+`PinBoxFuture` drops `Send` on wasm32, `to_io_error_other` stringifies instead
+of bounding `E: Send + Sync`, and the spawn/deferred/interval APIs take
+`MaybeSend` (native `Send`, free on wasm). With the `.cargo/config.toml`
+`+atomics` flags and the COOP/COEP headers in `public/_headers`,
+`spawn_blocking` runs on a `tokio_with_wasm` worker pool on wasm (Argon2 and
+other CPU work off the main thread); native targets use tokio's multi-thread
+runtime. Poll fallbacks (`NETWORK_CHANGED` 5 s, hourly trainer/recompressor)
+are removed only after a publisher audit proves every replaceable wait has a
+`notify` source; backoff/TTL timers stay regardless.
 
 A clock site is legitimate when no observable event can exist:
 

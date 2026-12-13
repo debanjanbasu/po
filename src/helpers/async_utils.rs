@@ -181,7 +181,9 @@ pub fn now_epoch_secs() -> u64 {
     now_epoch_millis() / 1000
 }
 
-/// Spawns a CPU-intensive task on a background thread (native) or runs it immediately (WASM).
+/// Spawns a CPU-intensive task on a background thread (native tokio blocking
+/// pool; wasm `tokio_with_wasm` worker pool when cross-origin isolated,
+/// inline otherwise).
 pub async fn spawn_blocking<F, R>(f: F) -> Result<R>
 where
     F: FnOnce() -> R + Send + 'static,
@@ -195,6 +197,8 @@ where
     }
     #[cfg(target_arch = "wasm32")]
     {
-        Ok(f())
+        tokio_with_wasm::task::spawn_blocking(f)
+            .await
+            .map_err(|_| anyhow::anyhow!("wasm blocking task panicked or was cancelled"))
     }
 }

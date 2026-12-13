@@ -122,12 +122,13 @@ rustflags = [
 # +tail-call (enabled 2026-08): LLVM emits return_call opportunistically —
 #   smaller code, O(1) stack for tail recursion. Chrome 112 / Firefox 121 /
 #   Safari 18.2. walrus 0.23.3 (dx) parses ReturnCall fine.
-# +atomics: veilid wasm has no thread support, and threads require COOP/COEP
-#   cross-origin isolation headers. Revisit only if veilid adds wasm threading.
-#   (Spike 2026-12-13: +atomics breaks veilid's wasm build —
-#   `web_transport_wasm::Error` holds `PhantomData<*mut u8>`, `!Send`/`!Sync`,
-#   at webtransport.rs:269,333. App `spawn_blocking` therefore stays inline
-#   on wasm; native targets already run tokio's multi-thread runtime.)
+# +atomics: enabled for wasm worker threads (`tokio_with_wasm` spawn_blocking
+#   pool in helpers::spawn_blocking; inline fallback when the page is not
+#   cross-origin isolated). This needed veilid's `to_io_error_other` fix
+#   (fork a34ac874, upstream MR veilid/veilid!593): `web_transport_wasm::Error`
+#   is `!Send`, which only compiled while std relaxed auto-trait checking
+#   without +atomics. Veilid's own tasks still run on the main thread; only
+#   app `spawn_blocking` work (Argon2, trainer) goes to workers.
 # +wide-arithmetic (checked 2026-10): dx CLI (walrus 0.26.5 in Dioxus `main`)
 #   and wasm-bindgen 0.2.129 both use walrus 0.26+, so the only remaining
 #   blocker is browser engine support: V8/Chrome has not shipped the proposal
@@ -148,7 +149,9 @@ rustflags = [
 # export itself for hotpatch (Thin/Fat) builds.
 [target.wasm32-unknown-unknown]
 rustflags = [
-    "-C", "target-feature=+bulk-memory,+crt-static,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext,+simd128,+tail-call",
+    "-C", "target-feature=+atomics,+bulk-memory,+crt-static,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext,+simd128,+tail-call",
+    "-C", "link-arg=--shared-memory",
+    "-C", "link-arg=--max-memory=4294967296",
     "--cfg=web_sys_unstable_apis",
 ]
 

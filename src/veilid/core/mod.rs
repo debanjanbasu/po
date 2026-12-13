@@ -21,11 +21,6 @@ use veilid_core::{
     VeilidStateAttachmentCondition, api_startup,
 };
 
-// Capabilities this build declines to advertise. Only the mobile targets set
-// any, so the import is gated with them.
-#[cfg(any(target_os = "ios", target_os = "android"))]
-use veilid_core::{VEILID_CAPABILITY_RELAY, VEILID_CAPABILITY_VALIDATE_DIAL_INFO};
-
 #[cfg(not(target_arch = "wasm32"))]
 use crate::veilid::config;
 #[cfg(not(target_arch = "wasm32"))]
@@ -39,12 +34,6 @@ use crate::{
     helpers::{async_utils::now_epoch_millis, spawn_blocking},
     sync::queue as sync_queue,
 };
-#[cfg(any(target_os = "ios", target_os = "android"))]
-/// Capabilities declined on metered radios (see `create_config`).
-const MOBILE_DISABLED_CAPABILITIES: [_; 2] = [
-    VEILID_CAPABILITY_RELAY,
-    VEILID_CAPABILITY_VALIDATE_DIAL_INFO,
-];
 
 use updates::{clear_update_ingress, install_update_ingress, update_callback};
 
@@ -98,18 +87,6 @@ fn create_config() -> VeilidConfig {
     } else {
         MAX_CONCURRENT_NATIVE
     };
-    // Capabilities this app never serves. It runs no tunnels, answers no
-    // AppCall and stores no blocks, and `RELAY` and `VALIDATE_DIAL_INFO` are
-    // pure service to other nodes: peers may route through this device, or dial
-    // it to validate their own reachability. On a metered radio that is inbound
-    // work the app gets nothing back from, so both are dropped wherever the
-    // radio is metered. Desktop and web keep the full set — nothing there is
-    // metered, and advertising the connectivity capabilities is what keeps a
-    // node where peers look for one.
-    #[cfg(any(target_os = "ios", target_os = "android"))]
-    {
-        config.capabilities.disable = MOBILE_DISABLED_CAPABILITIES.to_vec();
-    }
     config
 }
 

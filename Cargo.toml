@@ -30,7 +30,7 @@ dioxus = { git = "https://github.com/debanjanbasu/dioxus.git", branch = "main", 
     "timers",
 ] }
 manganis = { git = "https://github.com/debanjanbasu/dioxus.git", branch = "main" }
-veilid-core = { git = "https://gitlab.com/debanjanbasu/veilid.git", branch = "main", default-features = false, features = ["app-lifecycle"] }
+veilid-core = { git = "https://gitlab.com/debanjanbasu/veilid.git", branch = "0.6.0-pre", default-features = false, features = ["app-lifecycle"] }
 recapn = { git = "https://github.com/cloudflare/recapn" }
 automerge = "0.12"
 autosurgeon = "0.14"
@@ -98,7 +98,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 zstd = { version = "0.14", default-features = false, features = ["fat-lto", "zdict_builder", "zstdmt"] }
 # Rust tooling invokes Cargo without a platform feature; keep the native Veilid
 # runtime available so rust-analyzer/default `cargo check` remains usable.
-veilid-core = { git = "https://gitlab.com/debanjanbasu/veilid.git", branch = "main", default-features = false, features = ["enable-crypto-vld0", "rt-tokio", "backtrace", "app-lifecycle"] }
+veilid-core = { git = "https://gitlab.com/debanjanbasu/veilid.git", branch = "0.6.0-pre", default-features = false, features = ["enable-crypto-vld0", "rt-tokio", "backtrace", "app-lifecycle", "enable-protocol-wss", "enable-protocol-webtransport"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 v4l = "0.14"

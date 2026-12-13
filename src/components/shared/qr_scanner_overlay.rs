@@ -208,7 +208,12 @@ fn decode_from_video_frame(
     .ok()?;
 
     let rgba = ctx
-        .get_image_data(0.0, 0.0, f64::from(width), f64::from(height))
+        .get_image_data(
+            0,
+            0,
+            i32::try_from(width).ok()?,
+            i32::try_from(height).ok()?,
+        )
         .ok()?
         .data();
 

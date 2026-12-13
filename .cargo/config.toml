@@ -145,6 +145,7 @@ rustflags = [
 [target.wasm32-unknown-unknown]
 rustflags = [
     "-C", "target-feature=+bulk-memory,+crt-static,+multivalue,+mutable-globals,+nontrapping-fptoint,+reference-types,+sign-ext,+simd128,+tail-call",
+    "--cfg=web_sys_unstable_apis",
 ]
 
 # iOS deployment target 27.0; retain conservative A13 codegen.

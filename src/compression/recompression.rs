@@ -26,7 +26,7 @@ use crate::{
     helpers::{async_utils::sleep_ms, concurrency, spawn_blocking},
     models::{app_state::AppState, totp::TotpTokenList},
     nonfatal,
-    session::epoch::{current_epoch, spawn_session_scoped},
+    session::epoch::{current_epoch, spawn_session_detached},
     storage::{
         background_errors::{ErrorSeverity, report_nonfatal, report_nonfatal_with_severity},
         store_trait::{DUAL_FORMAT_TABLE_COLS, IDENTITY_DOC_TABLE, SyncSurface},
@@ -119,14 +119,25 @@ const STRUCTURED_TABLES: [TableSpec; 12] = [
 ///
 /// Always forces the next cycle to scan, even if the active identity happens to
 /// match the last scanned one again (a swap chain that returns to it).
+/// The first activation of a session also spawns the recompressor task
+/// (lazy start, instead of spawning at every authentication);
+/// `spawn_recompressor` is per-epoch idempotent. Spawned *before* the
+/// generation bump so the new generation is not absorbed into the
+/// spawn-time `SCANNED_GENERATION` snapshot.
 pub fn notify_recompress() {
+    spawn_recompressor();
     RECOMPRESS_GENERATION.fetch_add(1, Ordering::SeqCst);
     RECOMPRESS_NOTIFY.notify_one();
 }
 
 // ── Background recompression task ─────────────────────────────────────────────
 
-/// Spawn the background recompression task, scoped to the current session.
+/// Ensure the background recompression task is running for this session.
+///
+/// Idempotent per epoch; started lazily by the first dictionary
+/// activation (`notify_recompress`), not at authentication. Detached
+/// (root scope): the trigger fires from codec activation paths in
+/// arbitrary task scopes, and the loop captures no component values.
 /// Wakes reactively when dictionaries are swapped, with a 1-hour fallback timer
 /// that stays a no-op while the active dictionary is the one already scanned.
 pub fn spawn_recompressor() {
@@ -140,7 +151,7 @@ pub fn spawn_recompressor() {
         RECOMPRESS_GENERATION.load(Ordering::SeqCst),
         Ordering::SeqCst,
     );
-    spawn_session_scoped(async move {
+    spawn_session_detached(async move {
         // The idle cadence is the fallback, not the only one: a cycle that
         // deferred itself (see `defer_heavy_work`) returns its own delay, and
         // without that a deferred cycle would wait another hour — which on a tab
@@ -318,6 +329,17 @@ async fn completed_scan_identity() -> Result<Option<DictionaryId>> {
 
 // ── TableStore recompression ─────────────────────────────────────────────────
 
+/// Rows classified per scan batch. The key listing itself comes back as
+/// one `Vec` per column from `TableDB` (no streaming key iterator), but
+/// rows are read/classified and dropped batch by batch instead of all
+/// keys being collected across every column up front, so in-flight row
+/// bytes stay bounded by one batch.
+const RECOMPRESSION_SCAN_CHUNK: usize = 128;
+
+/// Rows migrated per batch; each in-flight row holds its raw and
+/// recompressed bytes, so this is deliberately smaller than the scan.
+const RECOMPRESSION_MIGRATE_CHUNK: usize = 32;
+
 async fn collect_old_rows_in_table(
     table: TableSpec,
     current_version: DictionaryId,
@@ -325,53 +347,50 @@ async fn collect_old_rows_in_table(
 ) -> Result<(Table, Vec<StaleRow>)> {
     let handle = Table::open(table.name, table.columns).await?;
     let db = handle.raw();
-    let mut all_keys = Vec::new();
+    let mut stale_rows = Vec::new();
 
     for col in 0..table.columns {
-        for key in db.get_keys(col).await? {
-            all_keys.push((col, key));
-        }
-    }
-
-    // Unbounded scan: each row is read, classified and dropped in its own
-    // task, so the resident cost stays one row per in-flight task instead of
-    // a permit-pool wave. The scan already yields per row on wasm.
-    let results = concurrency::map_concurrent(all_keys, |(col, key): (u32, Bytes)| {
-        let db = Arc::clone(&db);
-        async move {
-            // The raw bytes are read, classified, and dropped here — only
-            // the key survives the scan — so the scan's resident cost is
-            // one row at a time per concurrent task rather than the whole
-            // table's stale payload.
-            let Some(raw) = db.load(col, key.clone()).await? else {
-                return Ok::<Option<(Option<DictionaryId>, Option<StaleRow>)>, Error>(None);
-            };
-            let version = match frame_version(&raw) {
-                Ok(version) => version,
-                Err(error) => {
-                    nonfatal!(
-                        "compression.recompression",
-                        "Cannot count a row with malformed compression framing",
-                        Err::<(), Error>(error)
-                    );
-                    return Ok(None);
-                }
-            };
-            drop(raw);
-            let stale = (version != current_version).then_some((col, key));
-            Ok(Some((Some(version), stale)))
-        }
-    })
-    .await;
-
-    let mut stale_rows = Vec::new();
-    for result in results {
-        if let Some((version, entry)) = result? {
-            if let Some(version) = version {
-                observed.insert(version);
+        let mut keys = db.get_keys(col).await?.into_iter();
+        loop {
+            let chunk: Vec<Bytes> = keys.by_ref().take(RECOMPRESSION_SCAN_CHUNK).collect();
+            if chunk.is_empty() {
+                break;
             }
-            if let Some(entry) = entry {
-                stale_rows.push(entry);
+            // One batch at a time: each row is read, classified and
+            // dropped in its own task, and the batch (keys included) is
+            // released before the next is listed into memory.
+            let results = concurrency::map_concurrent(chunk, |key: Bytes| {
+                let db = Arc::clone(&db);
+                async move {
+                    let Some(raw) = db.load(col, key.clone()).await? else {
+                        return Ok::<Option<(Option<DictionaryId>, Option<StaleRow>)>, Error>(None);
+                    };
+                    let version = match frame_version(&raw) {
+                        Ok(version) => version,
+                        Err(error) => {
+                            nonfatal!(
+                                "compression.recompression",
+                                "Cannot count a row with malformed compression framing",
+                                Err::<(), Error>(error)
+                            );
+                            return Ok(None);
+                        }
+                    };
+                    drop(raw);
+                    let stale = (version != current_version).then_some((col, key));
+                    Ok(Some((Some(version), stale)))
+                }
+            })
+            .await;
+            for result in results {
+                if let Some((version, entry)) = result? {
+                    if let Some(version) = version {
+                        observed.insert(version);
+                    }
+                    if let Some(entry) = entry {
+                        stale_rows.push(entry);
+                    }
+                }
             }
         }
     }
@@ -381,65 +400,70 @@ async fn collect_old_rows_in_table(
 
 /// Migrate a single table's stale rows to the current dictionary version.
 ///
-/// Uses unbounded parallel recompression to overlap I/O and
-/// CPU work across rows. Each row still acquires its own lock for safe CAS.
+/// Rows migrate in batches of [`RECOMPRESSION_MIGRATE_CHUNK`]: each
+/// in-flight row holds raw + recompressed bytes, so fan-out is bounded
+/// by the batch and each batch is dropped before the next starts.
+/// Each row still acquires its own lock for safe CAS.
 /// Returns `true` when every stale row was migrated.
 async fn migrate_table(
     handle: Table,
     stale_rows: Vec<StaleRow>,
     status_token: UpgradeStatusToken,
 ) -> bool {
-    // Unbounded over rows: each row re-reads under its own lock and CASes, so
-    // there is no shared contention to throttle — the fan-out just stops
-    // paying a permit wave per batch of rows.
-    let results = concurrency::map_concurrent(stale_rows, |(col, key): (u32, Bytes)| {
-        let handle = handle.clone();
-        async move {
-            // Web decompresses and recompresses this row inline on the one
-            // thread there is, so hand the browser a macrotask between rows:
-            // the cycle is gated to a hidden page, but a page can become
-            // visible mid-cycle, and a burst with no await in it would hold
-            // the first paint of that page off for the length of the burst.
-            #[cfg(target_arch = "wasm32")]
-            sleep_ms(0).await;
-
-            // Reloaded here rather than carried from the scan: the row may
-            // have changed (or gone) between the two passes, and this read
-            // is what `compare_and_swap_raw` re-checks under the row lock.
-            // Raw framed bytes, like the scan: `load_opt` would decompress,
-            // which both breaks `frame_version` on the way in and makes the
-            // CAS compare decompressed bytes against stored framed bytes.
-            let Some(raw) = handle.raw().load(col, key.clone()).await? else {
-                return Ok::<(), Error>(());
-            };
-
-            let Some(recompressed) = maybe_recompress_raw(raw.clone()).await? else {
-                return Ok(());
-            };
-
-            if handle
-                .compare_and_swap_raw(col, &key, &raw, recompressed)
-                .await?
-            {
-                increment_upgrade_progress(status_token, 1);
-            }
-            Ok(())
-        }
-    })
-    .await;
-
-    // A row that can't be recompressed (e.g. its old dictionary is
-    // unrecoverable) stays on its old version — skipping it keeps one
-    // corrupt row from aborting the whole migration every cycle.
     let mut failed = false;
-    for result in results {
-        if let Err(error) = result {
-            failed = true;
-            report_nonfatal(
-                "compression.recompression",
-                "Failed to recompress row; leaving it on the old dictionary",
-                error,
-            );
+    let mut rows = stale_rows.into_iter();
+    loop {
+        let chunk: Vec<StaleRow> = rows.by_ref().take(RECOMPRESSION_MIGRATE_CHUNK).collect();
+        if chunk.is_empty() {
+            break;
+        }
+        let results = concurrency::map_concurrent(chunk, |(col, key): (u32, Bytes)| {
+            let handle = handle.clone();
+            async move {
+                // Web decompresses and recompresses this row inline on the one
+                // thread there is, so hand the browser a macrotask between rows:
+                // the cycle is gated to a hidden page, but a page can become
+                // visible mid-cycle, and a burst with no await in it would hold
+                // the first paint of that page off for the length of the burst.
+                #[cfg(target_arch = "wasm32")]
+                sleep_ms(0).await;
+
+                // Reloaded here rather than carried from the scan: the row may
+                // have changed (or gone) between the two passes, and this read
+                // is what `compare_and_swap_raw` re-checks under the row lock.
+                // Raw framed bytes, like the scan: `load_opt` would decompress,
+                // which both breaks `frame_version` on the way in and makes the
+                // CAS compare decompressed bytes against stored framed bytes.
+                let Some(raw) = handle.raw().load(col, key.clone()).await? else {
+                    return Ok::<(), Error>(());
+                };
+
+                let Some(recompressed) = maybe_recompress_raw(raw.clone()).await? else {
+                    return Ok(());
+                };
+
+                if handle
+                    .compare_and_swap_raw(col, &key, &raw, recompressed)
+                    .await?
+                {
+                    increment_upgrade_progress(status_token, 1);
+                }
+                Ok(())
+            }
+        })
+        .await;
+        // A row that can't be recompressed (e.g. its old dictionary is
+        // unrecoverable) stays on its old version — skipping it keeps one
+        // corrupt row from aborting the whole migration every cycle.
+        for result in results {
+            if let Err(error) = result {
+                failed = true;
+                report_nonfatal(
+                    "compression.recompression",
+                    "Failed to recompress row; leaving it on the old dictionary",
+                    error,
+                );
+            }
         }
     }
     !failed

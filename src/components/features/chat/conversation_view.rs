@@ -5,7 +5,9 @@
 //! derive `PartialEq`). This turns a full O(n) diff on every new message into
 //! O(1) for the existing messages plus one new `VNode`.
 
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
+
+use dioxus::timers::sleep;
 
 use dioxus::{logger::tracing::warn, prelude::*};
 
@@ -113,15 +115,56 @@ fn TypingIndicator(is_typing: Memo<bool>) -> Element {
     }
 }
 
+/// Cold-open skeleton bubbles, shaped like `MessageBubble` rows.
+#[component]
+fn MessageBubblesSkeleton() -> Element {
+    rsx! {
+        div { class: "space-y-2 my-auto", "aria-hidden": "true",
+            p { class: "sr-only", role: "status", "Loading conversation..." }
+            div { class: "chat chat-start",
+                div { class: "skeleton h-10 w-40 rounded-2xl" }
+            }
+            div { class: "chat chat-end",
+                div { class: "skeleton h-10 w-32 rounded-2xl" }
+            }
+            div { class: "chat chat-start",
+                div { class: "skeleton h-10 w-48 rounded-2xl" }
+            }
+        }
+    }
+}
+
 #[component]
 fn MessageComposer(
     mut input_text: Signal<String>,
     is_sending: ReadSignal<bool>,
     send_message: Callback<String>,
     send_typing: Callback<()>,
+    stop_typing: Callback<()>,
     mut send_internal_error: Signal<Option<String>>,
 ) -> Element {
     let last_typing_sent = use_hook(|| Cell::new(0u64));
+    let mut typing_active = use_signal(|| false);
+    // StopTyping on empty/idle (receiver-side expiry is the backstop, not
+    // the mechanism): clearing the draft stops immediately; a draft left
+    // untouched for 3s stops when the idle timer fires with the same text.
+    use_resource(move || {
+        let snapshot = input_text.read().clone();
+        async move {
+            if snapshot.trim().is_empty() {
+                if *typing_active.peek() {
+                    typing_active.set(false);
+                    stop_typing.call(());
+                }
+                return;
+            }
+            sleep(Duration::from_millis(3000)).await;
+            if *input_text.peek() == snapshot && *typing_active.peek() {
+                typing_active.set(false);
+                stop_typing.call(());
+            }
+        }
+    });
     let mut do_send = move || {
         // C-P5: trim-check before allocating the owned String.
         let guard = input_text.read();
@@ -149,6 +192,7 @@ fn MessageComposer(
                     let now = now_epoch_millis();
                     if now - last_typing_sent.get() > 3000 {
                         last_typing_sent.set(now);
+                        typing_active.set(true);
                         send_typing.call(());
                     }
                 },
@@ -255,6 +299,9 @@ pub fn ConversationView(conversation_key: String) -> Element {
     let is_typing = chat_store.is_typing;
     let send_message = chat_store.send_message;
     let send_typing = chat_store.send_typing;
+    let stop_typing = chat_store.stop_typing;
+    let load_older = chat_store.load_older;
+    let store_has_older = chat_store.has_older;
     let is_sending = chat_store.is_sending;
     let retry_load = chat_store.retry_load;
     let send_internal_error = chat_store.send_error;
@@ -332,9 +379,8 @@ pub fn ConversationView(conversation_key: String) -> Element {
                         };
                         let total = messages.read().len();
                         let current = *window_count.peek();
-                        if current >= total {
-                            return;
-                        }
+                        // End-of-local-history is handled in the sentinel
+                        // growth branch below (loads older pages/archives).
                         // Only one growth may be in flight: the sentinel is
                         // still in view until the new page is rendered, so
                         // without this guard a single scroll would start
@@ -380,9 +426,14 @@ pub fn ConversationView(conversation_key: String) -> Element {
                                     // under the reader do not), so adding a
                                     // correction would move the reader away
                                     // from what they were reading.
-                                    let next =
-                                        (current + config::chat::WINDOW_PAGE).min(total);
-                                    window_count.set(next);
+                                    if current >= total {
+                                        load_older.call(());
+                                        window_count.set(current + config::chat::WINDOW_PAGE);
+                                    } else {
+                                        let next =
+                                            (current + config::chat::WINDOW_PAGE).min(total);
+                                        window_count.set(next);
+                                    }
                                 }
                             }
                             growing.set(false);
@@ -392,8 +443,10 @@ pub fn ConversationView(conversation_key: String) -> Element {
                         let my_username = identity_memo();
                         let message_list = messages.read();
                         if message_list.is_empty() {
-                            if local_loading() || loading_head() || load_error().is_some() {
+                            if load_error().is_some() {
                                 rsx! {}
+                            } else if local_loading() || loading_head() {
+                                rsx! { MessageBubblesSkeleton {} }
                             } else { rsx! {
                                 div { class: "text-center text-base-content/50 py-8 my-auto",
                                     p { "No messages yet." }
@@ -413,7 +466,7 @@ pub fn ConversationView(conversation_key: String) -> Element {
                             // re-rendered for the growth to be visible.
                             let count = window_count.read().min(total);
                             let start = total - count;
-                            let has_older = start > 0;
+                            let has_older = start > 0 || store_has_older();
                             // The sentinel's key carries the number of hidden
                             // older messages, so it changes whenever the
                             // window grows and the element is re-created
@@ -481,6 +534,7 @@ pub fn ConversationView(conversation_key: String) -> Element {
                     is_sending,
                     send_message,
                     send_typing,
+                    stop_typing,
                     send_internal_error,
                 }
             }

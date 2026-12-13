@@ -58,7 +58,10 @@ fn use_totp_second_tick(enabled: Memo<bool>) -> Signal<u64> {
 /// TOTP management page.
 #[component]
 pub fn Totp() -> Element {
-    let Some(ctx) = UserCtx::try_current() else {
+    // Hook first (unconditional), branch after: a future mount-path change
+    // must not be able to turn this into a hook-order crash.
+    let current_ctx = use_memo(UserCtx::try_current);
+    let Some(ctx) = current_ctx() else {
         return rsx! {
             CenteredPage { contained: true,
                 p { "Sign in to manage your authenticator tokens." }
@@ -212,11 +215,42 @@ fn AddTokenCard(
     }
 }
 
+/// Loading skeleton shaped like the token rows it stands in for.
+#[component]
+fn TokenListSkeleton() -> Element {
+    rsx! {
+        div { class: "space-y-3", "aria-hidden": "true",
+            p { class: "sr-only", role: "status", "Loading tokens..." }
+            for index in 0_u8..3 {
+                div {
+                    key: "{index}",
+                    class: "flex items-center gap-3 p-3 rounded-field bg-base-200",
+                    div { class: "skeleton w-10 h-10 rounded-full" }
+                    div { class: "flex-1 min-w-0",
+                        p { class: "skeleton skeleton-text truncate", "Loading tokens" }
+                        p { class: "skeleton skeleton-text truncate", "Loading saved tokens" }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 fn AccountTotp() -> Element {
     let mut remove_error = use_signal(|| None::<&'static str>);
     let mut mutating = use_signal(|| false);
     let user_ctx = use_memo(UserCtx::try_current);
+    // Mount-time pull: tokens changed on another device (or while this one
+    // was offline) land without waiting for the next identity-watch cycle.
+    // A changed pull bumps the model revision, which reloads the list below.
+    use_effect(move || {
+        if let Some(ctx) = user_ctx() {
+            spawn(async move {
+                crate::user::watcher::child_pull::pull_totp_now(&ctx).await;
+            });
+        }
+    });
     let model_revision = use_model_revision::<TotpTokenList>();
 
     // This account/session-keyed resource is the only token-list state.
@@ -310,9 +344,11 @@ fn AccountTotp() -> Element {
                 mutating,
             }
 
-            if mutating() || loading() {
+            if loading() && token_load.read().is_none() {
+                TokenListSkeleton {}
+            } else if mutating() {
                 p { class: "text-xs text-base-content/60", role: "status",
-                    if mutating() { "Updating saved tokens..." } else { "Loading tokens..." }
+                    "Updating saved tokens..."
                 }
             }
             if let Some(error) = load_error() {

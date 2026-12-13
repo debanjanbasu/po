@@ -1,15 +1,16 @@
 //! Table store persistence for pending operations and dead-letter queue.
 //!
-//! `TableDB` is the only queue state: every read scans both columns, decodes
-//! the rows, and filters/sorts in memory. The first load after a restart
-//! also prunes crash residue left by partial transitions (completion and
-//! row-cleanup markers, rows shadowed by a same-id dead-letter row, and
-//! dedup duplicates — keeping the newest row per dedup key, with feed
-//! message IDs unioned into a feed winner) and seeds the id/sequence
-//! counters from the persisted maxima. Later loads skip the pruning: the
-//! enqueue/complete/dead-letter transitions are single atomic batches, so
-//! the residue shapes cannot reappear mid-session; if the prune batch
-//! itself fails it is retried on the next load instead of marking rows.
+//! `TableDB` is the durable store; the in-memory index in
+//! `super::index` is the read path. This module owns the one-time bulk
+//! load that seeds the index: it scans both columns, decodes the rows, and
+//! its first run after a restart prunes crash residue left by partial
+//! transitions (completion and row-cleanup markers, rows shadowed by a
+//! same-id dead-letter row, and dedup duplicates — keeping the newest row
+//! per dedup key, with feed message IDs unioned into a feed winner) and
+//! seeds the id/sequence counters from the persisted maxima. If the prune
+//! batch itself fails, the pruned in-memory view still seeds the index;
+//! the residue stays on disk and is pruned again at the next restart
+//! instead of needing marker fallbacks.
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -89,29 +90,13 @@ pub(super) async fn decode_row_for_id(
     }
 }
 
-async fn decode_op_opt(col: u32, id: u64, bytes: &[u8]) -> Result<Option<PendingOperation>> {
-    Ok(decode_row_for_id(col, id, bytes)
-        .await?
-        .filter(|op| !is_completion_marker(op) && !is_row_cleanup_marker(op)))
-}
-
-pub(super) async fn load_op_opt(col: u32, id: u64) -> Result<Option<PendingOperation>> {
-    let key = id_to_key(id);
-    let Some(bytes) = Table::open(PENDING_OPS_TABLE, PENDING_OPS_COLS)
-        .await?
-        .load_opt(col, &key)
-        .await?
-    else {
-        return Ok(None);
-    };
-    decode_op_opt(col, id, &bytes).await
-}
-
 pub(super) async fn store_op(col: u32, op: &PendingOperation) -> Result<()> {
     Table::open(PENDING_OPS_TABLE, PENDING_OPS_COLS)
         .await?
         .store(col, &id_to_key(op.id), &op.to_bytes()?)
-        .await
+        .await?;
+    super::index::note_stored(col, op);
+    Ok(())
 }
 
 /// Commits the destination row and retires its predecessors atomically.
@@ -136,7 +121,9 @@ pub(super) async fn store_op_replacing(
     table_store::Table::open(PENDING_OPS_TABLE, PENDING_OPS_COLS)
         .await?
         .apply_batch(&deletes, &[(column, &key, &bytes)])
-        .await
+        .await?;
+    super::index::note_replaced(column, op, removed);
+    Ok(())
 }
 
 pub(super) async fn delete_both_rows(id: u64) -> Result<()> {
@@ -144,14 +131,18 @@ pub(super) async fn delete_both_rows(id: u64) -> Result<()> {
     table_store::Table::open(PENDING_OPS_TABLE, PENDING_OPS_COLS)
         .await?
         .apply_batch(&[(COL_PENDING, &key), (COL_DEAD_LETTER, &key)], &[])
-        .await
+        .await?;
+    super::index::note_removed_both(id);
+    Ok(())
 }
 
 pub(super) async fn delete_op(col: u32, id: u64) -> Result<()> {
     Table::open(PENDING_OPS_TABLE, PENDING_OPS_COLS)
         .await?
         .delete(col, &id_to_key(id))
-        .await
+        .await?;
+    super::index::note_removed(col, id);
+    Ok(())
 }
 
 /// Bounds concurrent queue-row reads per batch in listings and loads.
@@ -206,11 +197,13 @@ pub(super) async fn load_decoded_rows_by_ids(
 /// Whether the first-load crash-residue prune has been persisted.
 static PRUNED: AtomicBool = AtomicBool::new(false);
 
-/// Loads every queue row in both lanes: pending sorted by
-/// (`scheduled_at`, `sequence_number`, id), dead-letter by id. Marker rows
-/// are never returned. The first successful load also persists the
-/// crash-residue prune and seeds the id/sequence counters (see module doc).
-pub(super) async fn load_all_rows() -> Result<(Vec<PendingOperation>, Vec<PendingOperation>)> {
+/// One-time bulk load seeding the in-memory index: every queue row in both
+/// lanes, pending sorted by (`scheduled_at`, `sequence_number`, id),
+/// dead-letter by id. Marker rows are never returned. The first load also
+/// persists the crash-residue prune and seeds the id/sequence counters
+/// (see module doc). Called exactly once by `index::ensure_loaded`.
+pub(super) async fn load_all_rows_from_db() -> Result<(Vec<PendingOperation>, Vec<PendingOperation>)>
+{
     let table = Table::open(PENDING_OPS_TABLE, PENDING_OPS_COLS).await?;
     let mut max_id = 0u64;
     let mut max_seq = 0u64;

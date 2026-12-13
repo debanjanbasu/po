@@ -44,14 +44,13 @@ pub fn Account() -> Element {
             .authenticated_user()
             .map(|u| (u.username_arc(), u.dht_key_arc()))
     });
-    let Some((username, dht_key)) = user_info() else {
-        return rsx! { div { class: "flex items-center justify-center h-full", "Redirecting…" } };
-    };
     let delete_dialog_id = use_modal_dialog_id("delete-account-dialog");
     let cleanup_dialog_id = use_modal_dialog_id("cleanup-warning-dialog");
     let mut phase = use_signal(|| AccountPhase::Idle);
     let mut logout_error = use_signal(|| None::<String>);
-
+    let Some((username, dht_key)) = user_info() else {
+        return rsx! { div { class: "flex items-center justify-center h-full", "Redirecting…" } };
+    };
     let busy = matches!(phase(), AccountPhase::LoggingOut | AccountPhase::Deleting);
     let delete_modal_open = phase() == AccountPhase::DeleteConfirm;
     let cleanup_warning = phase() == AccountPhase::CleanupWarning;

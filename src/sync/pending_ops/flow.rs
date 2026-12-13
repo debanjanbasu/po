@@ -1,8 +1,9 @@
 //! Core queue-row flow: squash-aware enqueue under dedup locks, completion
 //! markers, and pending-to-dead-letter transitions.
 //!
-//! Every sibling lookup is an in-memory filter over `load_all_rows` taken
-//! under the dedup lock; the write itself is one atomic batch.
+//! Every sibling lookup is an O(1) dedup-index lookup taken under the dedup
+//! lock; the write itself is one atomic batch, mirrored into the index by
+//! the storage primitives after it lands.
 
 use anyhow::{Result, anyhow};
 use veilid_core::bytes::Bytes;
@@ -19,8 +20,8 @@ use crate::{
 
 use super::{
     COL_DEAD_LETTER, COL_PENDING, dedup_key_for, delete_both_rows, list_dead_letter, list_pending,
-    load_all_rows, load_op_opt, lock_related_dedup_keys, next_sequence_number,
-    persist_completion_marker, store_op, store_op_replacing,
+    load_op_opt, lock_related_dedup_keys, next_sequence_number, persist_completion_marker,
+    store_op, store_op_replacing,
 };
 
 /// Rows superseded by one operation, in both queue lanes.
@@ -60,18 +61,14 @@ async fn owns_stored_pending(op: &PendingOperation) -> Result<bool> {
 
 pub async fn enqueue(mut op: PendingOperation) -> Result<()> {
     let _guards = lock_related_dedup_keys(&op, None).await;
-    let (pending, dead_letter) = load_all_rows().await?;
+    super::index::ensure_loaded().await?;
 
     // An op minted before the first load seeded the counters can carry an
     // id/sequence a persisted row already owns. Remint both (the dedup key
     // deliberately excludes id/sequence, so the locks above still cover the
     // fresh identity). A re-enqueue of an already-stored row matches itself
     // and is left alone.
-    let stale_mint = pending.iter().chain(&dead_letter).any(|row| {
-        (row.id == op.id && row.sequence_number != op.sequence_number)
-            || (row.sequence_number == op.sequence_number && row.id != op.id)
-    });
-    if stale_mint {
+    if super::index::mint_collision(op.id, op.sequence_number) {
         let fresh = PendingOperation::new(
             &op.username,
             op.op_type,
@@ -83,14 +80,9 @@ pub async fn enqueue(mut op: PendingOperation) -> Result<()> {
     }
 
     let key = dedup_key_for(&op);
-    let existing: Vec<&PendingOperation> = pending
-        .iter()
-        .filter(|row| dedup_key_for(row) == key)
-        .collect();
-    let dead_siblings: Vec<&PendingOperation> = dead_letter
-        .iter()
-        .filter(|row| dedup_key_for(row) == key)
-        .collect();
+    let (existing, dead_siblings) = super::index::siblings(&key);
+    let existing: Vec<&PendingOperation> = existing.iter().collect();
+    let dead_siblings: Vec<&PendingOperation> = dead_siblings.iter().collect();
 
     if op.op_type == OpType::ConvFeedSync {
         // Only a feed squash needs the displaced rows' message ids.

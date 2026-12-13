@@ -17,7 +17,6 @@ use crate::{
     },
     chat::invite::restore_pending_invites_for_current_session,
     components::{ActivityBar, ActivityModal, ErrorToast},
-    compression::{recompression::spawn_recompressor, trainer::spawn_trainer},
     global_state::{Theme, theme},
     helpers::{spawn, store_lock::lock_store},
     models::app_state::AppState,
@@ -98,14 +97,11 @@ pub fn App() -> Element {
         }
     });
 
-    // Respawn compression workers whenever the user authenticates (including
-    // re-login after logout). `use_effect` re-runs when SESSION changes.
-    use_effect(move || {
-        if SESSION.read().authenticated_user().is_some() {
-            spawn_trainer();
-            spawn_recompressor();
-        }
-    });
+    // Compression workers are NOT spawned here: the trainer starts lazily
+    // on the first sample-flush notify and the recompressor on the first
+    // dictionary activation (see `compression::trainer` /
+    // `compression::recompression`), so authentication stays off their
+    // startup path.
 
     // Derive the DaisyUI data-theme value from the THEME signal.
     // "system" → no attribute (CSS prefers-color-scheme handles it).
@@ -176,13 +172,13 @@ pub fn App() -> Element {
         if preferences_loaded {
             guard.commit(|| clear_errors_for_domain("app.account_state"));
         } else {
-            // The saved preferences row will not decode on a later attempt, and
-            // the router gates the whole authenticated app on
-            // `app_state_is_hydrated`: running on defaults (including the
-            // default nav bar, which `reconcile_nav` rebuilds from an empty
-            // order) is the difference between a usable app and a splash that
-            // never ends. The unstored route stays empty, so the layout
-            // restores nothing rather than restoring something wrong.
+            // The saved preferences row will not decode on a later attempt.
+            // The router no longer gates on hydration, but persistence
+            // does (`route_is_restored`): marking hydrated with defaults
+            // (including the default nav bar, which `reconcile_nav`
+            // rebuilds from an empty order) unblocks it, and the empty
+            // route means the layout restores nothing rather than
+            // restoring something wrong.
             guard.commit(|| {
                 hydrate_app_state_signals(&AppState::default());
                 mark_app_state_hydrated(guard, "");

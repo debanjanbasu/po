@@ -9,7 +9,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     compression::codec as compression,
-    config::dht::IDENTITY_SYNC_TIMEOUT,
+    config::dht::DHT_IDENTITY_SYNC_TIMEOUT as IDENTITY_SYNC_TIMEOUT,
     helpers::encryption::{crypto_system, decrypt_with_nonce, encrypt_with_nonce},
     storage::automerge::from_automerge_async,
     user::{User, identity_layout as layout, sync_models::SyncPointers},

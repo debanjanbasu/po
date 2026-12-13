@@ -1,5 +1,7 @@
 //! Contact exchange dialog: share your QR and scan/paste others.
 
+use std::sync::Arc;
+
 use dioxus::prelude::*;
 
 use crate::{
@@ -37,7 +39,12 @@ const fn contact_input_error_message(err: &ChatInputError) -> &'static str {
 
 /// Dialog for exchanging contacts via QR code or manual entry.
 #[component]
-pub fn AddContact(on_close: EventHandler<()>) -> Element {
+pub fn AddContact(
+    on_close: EventHandler<()>,
+    /// Fired once with the added contact's DHT key when the add succeeds,
+    /// so the list can navigate once its conversation record key lands.
+    on_added: EventHandler<Arc<str>>,
+) -> Element {
     let dialog_id = use_modal_dialog_id("add-contact-dialog");
     let mut contact_input = use_signal(String::new);
     let mut scan_error = use_signal(|| None::<String>);
@@ -125,6 +132,9 @@ pub fn AddContact(on_close: EventHandler<()>) -> Element {
             adding.set(false);
             match result {
                 Ok(()) => {
+                    if let Ok((_, dht_key)) = parse_contact_input(&trimmed) {
+                        on_added.call(Arc::from(dht_key.as_str()));
+                    }
                     close_modal_dialog(&dialog_id);
                     on_close.call(());
                 }

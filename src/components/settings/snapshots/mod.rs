@@ -53,6 +53,10 @@ const fn retention_rank(p: RetentionPolicy) -> u8 {
     }
 }
 
+/// Snapshot surface tab lives in a global (like the chat-list filter) so
+/// leaving and re-entering Data & Backups keeps the user's surface.
+static SNAPSHOT_TAB: GlobalSignal<SyncSurface> = Signal::global(|| SyncSurface::Totp);
+
 /// Persists the new policy, prunes snapshots, and refreshes the list.
 fn apply_retention_policy(
     policy: RetentionPolicy,
@@ -101,7 +105,6 @@ fn apply_retention_policy(
 #[component]
 pub fn Snapshots() -> Element {
     let retention_dialog_id = use_modal_dialog_id("snapshot-retention-dialog");
-    let active_tab = use_signal(|| SyncSurface::Totp);
     let retention_revision = use_model_revision::<AppState>();
     let retention_error = use_signal(|| None::<String>);
     let retention_busy = use_signal(|| false);
@@ -173,7 +176,6 @@ pub fn Snapshots() -> Element {
             }
 
             SnapshotHistory {
-                active_tab,
                 retention,
                 retention_error,
                 retention_busy,
@@ -260,10 +262,37 @@ fn RetentionPolicySelector(
     }
 }
 
+/// Timeline-shaped loading skeleton for the snapshot list.
+#[component]
+fn SnapshotTimelineSkeleton() -> Element {
+    rsx! {
+        div { "aria-hidden": "true",
+            p { class: "sr-only", role: "status", "Loading snapshots..." }
+            ul { class: "timeline timeline-vertical timeline-compact timeline-snap-icon",
+                for index in 0_u8..3 {
+                    li { key: "{index}",
+                        div { class: "timeline-middle",
+                            div { class: "skeleton size-3 rounded-full" }
+                        }
+                        div { class: "timeline-start",
+                            div { class: "skeleton skeleton-text w-24" }
+                        }
+                        div { class: "timeline-end bg-base-200 rounded-field px-3 py-2 ms-4 w-full",
+                            div { class: "skeleton skeleton-text truncate", "Loading snapshot" }
+                        }
+                        hr {}
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Snapshot timeline (newest first) with per-entry restore actions.
 fn snapshot_timeline(
     entries: Option<&[SnapshotEntry]>,
     loading: bool,
+    stale: bool,
     load_error: Option<&str>,
     restoring: bool,
     pending_restore: Signal<Option<(SyncSurface, u64)>>,
@@ -272,13 +301,13 @@ fn snapshot_timeline(
     let now = now_epoch_millis();
     rsx! {
         if loading {
-            p { class: "text-base-content/60", "Loading snapshots..." }
+            SnapshotTimelineSkeleton {}
         } else if let Some(error) = &load_error {
             p { class: "text-error text-xs", "{error}" }
         } else if entries.as_ref().is_none_or(|list| list.is_empty()) {
             div { class: "text-center text-base-content/70 py-4", "No snapshots yet" }
         } else {
-            ul { class: "timeline timeline-vertical timeline-compact timeline-snap-icon",
+            ul { class: if stale { "timeline timeline-vertical timeline-compact timeline-snap-icon opacity-50" } else { "timeline timeline-vertical timeline-compact timeline-snap-icon" },
                 for entry in entries.into_iter().flatten().rev().copied() {
                     li { key: "{entry.timestamp}",
                         div { class: "timeline-middle",
@@ -302,7 +331,7 @@ fn snapshot_timeline(
                                 button {
                                     id: "snapshot-restore-{entry.timestamp}",
                                     class: "btn btn-sm btn-outline",
-                                    disabled: restoring,
+                                    disabled: restoring || stale,
                                     title: "Restore this snapshot",
                                     onclick: move |_| {
                                         on_restore.call(entry);
@@ -322,7 +351,6 @@ fn snapshot_timeline(
 /// Collapsible snapshot history with tabs, retention selector, and manual snapshot.
 #[component]
 fn SnapshotHistory(
-    mut active_tab: Signal<SyncSurface>,
     retention: Resource<Result<RetentionPolicy, String>>,
     mut retention_error: Signal<Option<String>>,
     retention_busy: Signal<bool>,
@@ -335,10 +363,13 @@ fn SnapshotHistory(
     let mut restore_success = use_signal(|| None::<String>);
     // Snapshot pending confirmation: (surface, timestamp).
     let mut pending_restore: Signal<Option<(SyncSurface, u64)>> = use_signal(|| None);
+    // Last good entries, kept on screen (dimmed) while a tab switch loads
+    // instead of blanking the timeline.
+    let mut previous_entries = use_signal(|| Arc::<[SnapshotEntry]>::from([]));
     let restore_dialog_id = use_modal_dialog_id("snapshot-restore-dialog");
 
     let entries = use_resource(move || {
-        let tab = active_tab();
+        let tab = *SNAPSHOT_TAB.read();
         let _ = snapshots::revision();
         let ctx = UserCtx::try_current();
         async move {
@@ -372,7 +403,7 @@ fn SnapshotHistory(
         let result: Result<(), String> = try {
             let ctx = UserCtx::try_current().ok_or_else(|| "No active session".to_string())?;
             let storage_key = ctx.storage_key();
-            create_surface_snapshot(active_tab(), storage_key).await?;
+            create_surface_snapshot(*SNAPSHOT_TAB.read(), storage_key).await?;
         };
 
         if guard.is_current()
@@ -446,17 +477,28 @@ fn SnapshotHistory(
         restoring.set(false);
     };
 
+    // Track the last good (matching-tab) result for keep-previous display.
+    use_effect(move || {
+        let guard = entries.read();
+        if let Some((surface, Ok(list))) = &*guard
+            && *surface == *SNAPSHOT_TAB.read()
+        {
+            let fresh: Arc<[SnapshotEntry]> = Arc::from(list.clone());
+            if previous_entries.peek().as_ref() != fresh.as_ref() {
+                previous_entries.set(fresh);
+            }
+        }
+    });
     let entries_guard = entries.read();
     let entries_loading = *entries.state().read() == UseResourceState::Pending;
     let entries_match_tab = entries_guard
         .as_ref()
-        .is_some_and(|(surface, _)| *surface == active_tab());
+        .is_some_and(|(surface, _)| *surface == *SNAPSHOT_TAB.read());
     // Hoist into an `Arc<[SnapshotEntry]>` so the read guard drops before the
     // rsx below and the timeline prop compares by pointer, avoiding the
     // generated `Vec` equality path.
-    let snapshot_entries: Arc<[SnapshotEntry]> = if entries_loading || !entries_match_tab {
-        Arc::<[SnapshotEntry]>::from(Vec::new())
-    } else {
+    let entries_fresh = !entries_loading && entries_match_tab;
+    let snapshot_entries: Arc<[SnapshotEntry]> = if entries_fresh {
         entries_guard
             .as_ref()
             .and_then(|(_, result)| result.as_ref().ok())
@@ -464,6 +506,10 @@ fn SnapshotHistory(
                 || Arc::<[SnapshotEntry]>::from(Vec::new()),
                 |list| Arc::<[SnapshotEntry]>::from(list.clone()),
             )
+    } else {
+        // Tab switch in flight (or first load): keep the previous surface's
+        // entries on screen; the timeline renders them dimmed + inert.
+        previous_entries.read().clone()
     };
     let entries_error = entries_guard
         .as_ref()
@@ -510,27 +556,32 @@ fn SnapshotHistory(
                     },
                 }
 
-                // Tabs
-                div { class: "tabs tabs-box justify-center",
+                // Surface tabs as native radios (same pattern as the chat
+                // list filter): arrow-key navigation comes for free.
+                div { class: "filter justify-center",
                     for variant in SyncSurface::ALL {
-                        button {
-                            class: if active_tab() == variant { "tab tab-active" } else { "tab" },
-                            onclick: move |_| active_tab.set(variant),
-                            {variant.label()}
+                        input {
+                            r#type: "radio",
+                            name: "snapshot-surface",
+                            class: "btn btn-sm",
+                            "aria-label": "{variant.label()}",
+                            checked: *SNAPSHOT_TAB.read() == variant,
+                            onchange: move |_| *SNAPSHOT_TAB.write() = variant,
                         }
                     }
                 }
 
                 {snapshot_timeline(
                     Some(&snapshot_entries),
-                    entries_loading,
+                    entries_loading && snapshot_entries.is_empty(),
+                    entries_loading && !snapshot_entries.is_empty(),
                     entries_error.as_deref(),
                     restoring(),
                     pending_restore,
                     EventHandler::new(move |entry: SnapshotEntry| {
                         restore_error.set(None);
                         restore_success.set(None);
-                        pending_restore.set(Some((active_tab(), entry.timestamp)));
+                        pending_restore.set(Some((*SNAPSHOT_TAB.read(), entry.timestamp)));
                     }),
                 )}
 

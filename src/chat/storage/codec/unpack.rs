@@ -113,7 +113,9 @@ fn unpack_feed_meta(bytes: &[u8]) -> Result<(ParticipantFeedMeta, u32)> {
     })
 }
 
-fn unpack_message_page(bytes: &[u8]) -> Result<(Vec<FeedMessage>, u32)> {
+pub(in crate::chat::storage) fn unpack_message_page(
+    bytes: &[u8],
+) -> Result<(Vec<FeedMessage>, u32)> {
     unpack::<group_chat_capnp::MessagePage, _>(bytes, |root| {
         let messages_capnp = root.messages().get();
         let mut messages = Vec::with_capacity(messages_capnp.len() as usize);

@@ -10,7 +10,7 @@ use std::{
 
 use crate::{
     chat::conversation::{self, ConversationIndex},
-    chat::models::feed::{FeedMessage, MessageStatus},
+    chat::models::feed::{FeedMessage, MessageStatus, cmp_messages, sort_messages},
     config,
     helpers::{
         spawn_blocking,
@@ -35,7 +35,10 @@ use veilid_core::bytes::Bytes;
 
 use super::{
     CONV_TABLE, LOCAL_CONV_SCHEMA_VERSION, LOCAL_CONV_TYPE_NAME, LocalConversation,
-    codec::{SubModelCache, pack_local_conversation, unpack_local_conversation},
+    codec::{
+        SubModelCache, pack_local_conversation, pack_message_page_parts, unpack_local_conversation,
+        unpack_message_page,
+    },
 };
 
 // ---------------------------------------------------------------------------
@@ -68,6 +71,63 @@ const CACHE_MAX_ENTRY_BYTES: usize = 4 * 1024 * 1024;
 /// ≈ 32 MB) still stays warm, and total resident payload can never exceed this
 /// — down from the ~2 GB the entry count alone permitted.
 const CACHE_MAX_TOTAL_BYTES: usize = 32 * 1024 * 1024;
+/// Messages per on-disk page row (F8 page split). Matches the view window
+/// ([`config::chat::WINDOW_MESSAGES`]) so a default window is usually one page.
+const MESSAGE_PAGE_SIZE: usize = 60;
+/// Separator between a head row key and its page rows: page key =
+/// head key + `PAGE_SUFFIX` + zero-padded page index. Manifest keys never
+/// contain `\0`, so prefix scans can tell head rows from page rows.
+const PAGE_SUFFIX: &str = "\0#m\0";
+
+/// Keyset cursor over the canonical message sort order
+/// (`cmp_messages`: timestamp, seq, sender, `msg_id`). `load_window` returns
+/// messages strictly before a cursor, newest `limit` of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageCursor {
+    pub timestamp: u64,
+    pub seq: u64,
+    pub sender: String,
+    pub msg_id: String,
+}
+
+impl MessageCursor {
+    pub fn from_message(message: &FeedMessage) -> Self {
+        Self {
+            timestamp: message.timestamp,
+            seq: message.seq,
+            sender: message.sender_username.to_string(),
+            msg_id: message.msg_id.to_string(),
+        }
+    }
+}
+
+/// One keyset window: head fields (roster/manifest/key ring/feed meta —
+/// never the full history) plus up to `limit` messages ending before the
+/// requested cursor, ascending. `has_more` means older messages exist
+/// before `next_cursor`.
+#[derive(Debug, Clone)]
+pub struct MessageWindow {
+    pub conversation: Arc<LocalConversation>,
+    pub messages: Arc<Vec<FeedMessage>>,
+    pub has_more: bool,
+    #[allow(dead_code)] // cursor-paging API; hooks currently grow by limit
+    pub next_cursor: Option<MessageCursor>,
+}
+
+fn cursor_cmp(message: &FeedMessage, cursor: &MessageCursor) -> std::cmp::Ordering {
+    (
+        message.timestamp,
+        message.seq,
+        message.sender_username.as_ref(),
+        message.msg_id.as_ref(),
+    )
+        .cmp(&(
+            cursor.timestamp,
+            cursor.seq,
+            cursor.sender.as_str(),
+            cursor.msg_id.as_str(),
+        ))
+}
 
 type CacheKey = Vec<u8>;
 
@@ -264,8 +324,46 @@ fn storage_key(identity_key: &str, manifest_key: &str) -> Vec<u8> {
     account_row_key(identity_key, manifest_key.as_bytes())
 }
 
-async fn load_with_key(key: &[u8]) -> Result<(LocalConversation, SubModelCache)> {
-    let table = Table::open(CONV_TABLE, DUAL_FORMAT_TABLE_COLS).await?;
+fn page_key(head_key: &[u8], index: usize) -> Vec<u8> {
+    let mut key = Vec::with_capacity(head_key.len() + PAGE_SUFFIX.len() + 8);
+    key.extend_from_slice(head_key);
+    key.extend_from_slice(PAGE_SUFFIX.as_bytes());
+    key.extend_from_slice(format!("{index:08}").as_bytes());
+    key
+}
+
+/// `(page_index, row_key)` for every page row of a head key, ascending.
+async fn page_row_keys(table: &Table, head_key: &[u8]) -> Result<Vec<(usize, Vec<u8>)>> {
+    let mut prefix = head_key.to_vec();
+    prefix.extend_from_slice(PAGE_SUFFIX.as_bytes());
+    let mut pages: Vec<(usize, Vec<u8>)> =
+        account_rows_in_column(&table.raw(), COL_SNAPSHOT, &prefix)
+            .await?
+            .into_iter()
+            .filter_map(|key| {
+                let suffix = str::from_utf8(&key[prefix.len()..]).ok()?;
+                let index: usize = suffix.parse().ok()?;
+                Some((index, key.into()))
+            })
+            .collect();
+    pages.sort_by_key(|(index, _)| *index);
+    Ok(pages)
+}
+
+fn decode_pages(raw_pages: &[Bytes]) -> Result<Vec<Vec<FeedMessage>>> {
+    raw_pages
+        .iter()
+        .map(|bytes| Ok(unpack_message_page(bytes)?.0))
+        .collect()
+}
+
+/// Loads only the head row (manifest/roster/key ring/feed meta). Its embedded
+/// message page is the legacy pre-split payload: empty in rows written by
+/// this build, full in a row no persist has migrated yet.
+async fn load_head_with_key(
+    table: &Table,
+    key: &[u8],
+) -> Result<(LocalConversation, SubModelCache)> {
     if let Some(bytes) = table.load_opt(COL_SNAPSHOT, key).await? {
         let decoded = spawn_blocking(move || {
             unpack_versioned(
@@ -278,9 +376,6 @@ async fn load_with_key(key: &[u8]) -> Result<(LocalConversation, SubModelCache)>
         .await?;
         match decoded {
             Ok((decoded, _version)) => return Ok((decoded.conversation, decoded.pack_cache)),
-            // Older envelope versions — or older SUBMODELS inside a current
-            // envelope (e.g. pre-epoch feed meta) — are replaced; newer rows
-            // are never discarded.
             Err(e)
                 if matches!(
                     e.downcast_ref::<SchemaVersionError>(),
@@ -300,20 +395,62 @@ async fn load_with_key(key: &[u8]) -> Result<(LocalConversation, SubModelCache)>
     Ok((LocalConversation::default(), SubModelCache::default()))
 }
 
-async fn save_with_key_owned(
-    key: &[u8],
-    conv: LocalConversation,
-    pack_cache: SubModelCache,
-) -> Result<(LocalConversation, SubModelCache)> {
-    let (snapshot, conv, updated_cache) = spawn_blocking(move || {
-        let mut cache = pack_cache;
-        let bytes = pack_local_conversation(&conv, &mut cache)?;
-        Ok::<_, Error>((bytes, conv, cache))
-    })
-    .await??;
+/// Full load: head row plus every page row. When no page rows exist the
+/// head's embedded legacy messages are the history (pre-split row, migrated
+/// to page rows on the next persist — no data loss, no version bump needed).
+async fn load_with_key_split(key: &[u8]) -> Result<(LocalConversation, SubModelCache, bool)> {
     let table = Table::open(CONV_TABLE, DUAL_FORMAT_TABLE_COLS).await?;
-    table.store(COL_SNAPSHOT, key, &snapshot).await?;
-    Ok((conv, updated_cache))
+    let (mut conv, sub_cache) = load_head_with_key(&table, key).await?;
+    let pages = page_row_keys(&table, key).await?;
+    if pages.is_empty() {
+        return Ok((conv, sub_cache, false));
+    }
+    let raw_pages: Vec<Bytes> = try_join_all(
+        pages
+            .iter()
+            .map(|(_, page_key)| table.load_opt(COL_SNAPSHOT, page_key)),
+    )
+    .await?
+    .into_iter()
+    .map(Option::unwrap_or_default)
+    .collect();
+    let decoded_pages = spawn_blocking(move || decode_pages(&raw_pages)).await??;
+    let mut messages: Vec<FeedMessage> = decoded_pages.into_iter().flatten().collect();
+    if !messages.is_sorted_by(|a, b| cmp_messages(a, b).is_le()) {
+        sort_messages(&mut messages);
+    }
+    conv.messages = Arc::new(messages);
+    Ok((conv, sub_cache, true))
+}
+
+async fn load_with_key(key: &[u8]) -> Result<(LocalConversation, SubModelCache)> {
+    let (conv, sub_cache, _had_pages) = load_with_key_split(key).await?;
+    Ok((conv, sub_cache))
+}
+
+/// Packs the head row (empty embedded message page) plus each dirty page row
+/// off the async path. The caller commits all of them in one batch.
+async fn pack_head_and_dirty(
+    conv: LocalConversation,
+    mut pack_cache: SubModelCache,
+    dirty_pages: Vec<(usize, Vec<FeedMessage>)>,
+) -> Result<(
+    Vec<u8>,
+    Vec<(usize, Vec<u8>)>,
+    LocalConversation,
+    SubModelCache,
+)> {
+    spawn_blocking(move || {
+        let mut head = conv.clone();
+        head.messages = Arc::new(Vec::default());
+        let head_bytes = pack_local_conversation(&head, &mut pack_cache)?;
+        let mut packed_pages: Vec<(usize, Vec<u8>)> = Vec::with_capacity(dirty_pages.len());
+        for (index, page) in &dirty_pages {
+            packed_pages.push((*index, pack_message_page_parts(page, 0, 0)?));
+        }
+        Ok::<_, Error>((head_bytes, packed_pages, conv, pack_cache))
+    })
+    .await?
 }
 
 fn notify_committed(account_id: &str, manifest_key: Option<&str>) {
@@ -375,10 +512,52 @@ async fn persist_locked(
     manifest_key: &str,
     key: Vec<u8>,
     mut conv: LocalConversation,
+    previous: Arc<Vec<FeedMessage>>,
+    previous_was_paged: bool,
 ) -> Result<()> {
     trim_conv_history(&mut conv);
+    let new_page_count = conv.messages.chunks(MESSAGE_PAGE_SIZE).count();
+    let old_page_count = if previous_was_paged {
+        previous.chunks(MESSAGE_PAGE_SIZE).count()
+    } else {
+        0
+    };
+    let mut dirty_pages: Vec<(usize, Vec<FeedMessage>)> = Vec::new();
+    for (index, page) in conv.messages.chunks(MESSAGE_PAGE_SIZE).enumerate() {
+        let unchanged = previous_was_paged
+            && previous
+                .chunks(MESSAGE_PAGE_SIZE)
+                .nth(index)
+                .is_some_and(|old| old == page);
+        if !unchanged {
+            dirty_pages.push((index, page.to_vec()));
+        }
+    }
     let sub_cache = CACHES.take_pack(&key);
-    match save_with_key_owned(&key, conv, sub_cache).await {
+    let commit = async {
+        let (head_bytes, packed_pages, committed, updated_cache) =
+            pack_head_and_dirty(conv, sub_cache, dirty_pages).await?;
+        let table = Table::open(CONV_TABLE, DUAL_FORMAT_TABLE_COLS).await?;
+        let mut stores: Vec<(u32, Vec<u8>, Vec<u8>)> =
+            vec![(COL_SNAPSHOT, key.clone(), head_bytes)];
+        for (index, bytes) in &packed_pages {
+            stores.push((COL_SNAPSHOT, page_key(&key, *index), bytes.clone()));
+        }
+        let mut deletes: Vec<(u32, Vec<u8>)> = Vec::new();
+        for index in new_page_count..old_page_count {
+            deletes.push((COL_SNAPSHOT, page_key(&key, index)));
+        }
+        let delete_refs: Vec<(u32, &[u8])> =
+            deletes.iter().map(|(c, k)| (*c, k.as_slice())).collect();
+        let store_refs: Vec<(u32, &[u8], &[u8])> = stores
+            .iter()
+            .map(|(c, k, v)| (*c, k.as_slice(), v.as_slice()))
+            .collect();
+        table.apply_batch(&delete_refs, &store_refs).await?;
+        Ok::<_, Error>((committed, updated_cache))
+    }
+    .await;
+    match commit {
         Ok((committed, updated)) => {
             CACHES.put_pack(key.clone(), updated);
             CACHES.put(key, Arc::new(committed));
@@ -386,7 +565,6 @@ async fn persist_locked(
             Ok(())
         }
         Err(e) => {
-            // Never serve state the disk doesn't have.
             CACHES.remove(&key);
             Err(e)
         }
@@ -408,11 +586,12 @@ async fn persist_merged(
     incoming: LocalConversation,
 ) -> Result<()> {
     let key = storage_key(account_id, manifest_key);
-    let (disk, sub_cache) = load_with_key(&key).await?;
+    let (disk, sub_cache, was_paged) = load_with_key_split(&key).await?;
     CACHES.put_pack(key.clone(), sub_cache);
+    let previous = Arc::clone(&disk.messages);
     let mut merged = incoming;
     super::merge::merge_disk_into_incoming(&mut merged, disk);
-    persist_locked(account_id, manifest_key, key, merged).await
+    persist_locked(account_id, manifest_key, key, merged, previous, was_paged).await
 }
 
 /// Single choke-point for conversation mutations: per-row lock → load →
@@ -429,17 +608,19 @@ pub async fn mutate_for_account(
 ) -> Result<bool> {
     let key = storage_key(account_id, manifest_key);
     let _guard = lock_store(&key).await;
-    let mut conv = if let Some(cached) = CACHES.get(&key) {
-        cached.as_ref().clone()
+    let (mut conv, previous, was_paged) = if let Some(cached) = CACHES.get(&key) {
+        let previous = Arc::clone(&cached.messages);
+        (cached.as_ref().clone(), previous, true)
     } else {
-        let (loaded, sub_cache) = load_with_key(&key).await?;
+        let (loaded, sub_cache, was_paged) = load_with_key_split(&key).await?;
         CACHES.put_pack(key.clone(), sub_cache);
-        loaded
+        let previous = Arc::clone(&loaded.messages);
+        (loaded, previous, was_paged)
     };
     if !apply(&mut conv) {
         return Ok(false);
     }
-    persist_locked(account_id, manifest_key, key, conv).await?;
+    persist_locked(account_id, manifest_key, key, conv, previous, was_paged).await?;
     Ok(true)
 }
 
@@ -457,11 +638,113 @@ pub async fn load_for_account(
     if let Some(cached) = CACHES.get(&key) {
         return Ok(cached);
     }
-    let (conv, sub_cache) = load_with_key(&key).await?;
+    let (conv, sub_cache, was_paged) = load_with_key_split(&key).await?;
     let conv = Arc::new(conv);
     CACHES.put_pack(key.clone(), sub_cache);
-    CACHES.put(key, Arc::clone(&conv));
+    // A legacy (unpaged) row is left uncached: a cache hit assumes its
+    // messages already live in page rows, which a legacy row's do not yet.
+    if was_paged || conv.messages.is_empty() {
+        CACHES.put(key, Arc::clone(&conv));
+    }
     Ok(conv)
+}
+
+/// Keyset window load for the conversation view (F8): the newest `limit`
+/// messages strictly before `before` (or the newest `limit` overall when
+/// `None`), ascending, with the head fields alongside. On a cache miss this
+/// decodes only the tail page rows the window touches — never the full
+/// history — and the windowed value is deliberately not put in the full
+/// conversation cache, whose readers assume a complete history.
+pub async fn load_window(
+    account_id: &str,
+    manifest_key: &str,
+    before: Option<&MessageCursor>,
+    limit: usize,
+) -> Result<MessageWindow> {
+    let limit = limit.max(1);
+    let key = storage_key(account_id, manifest_key);
+    let _guard = lock_store(&key).await;
+    if let Some(cached) = CACHES.get(&key) {
+        return Ok(window_from_messages(
+            cached.as_ref().clone(),
+            &cached.messages,
+            before,
+            limit,
+        ));
+    }
+    let table = Table::open(CONV_TABLE, DUAL_FORMAT_TABLE_COLS).await?;
+    let (head, sub_cache) = load_head_with_key(&table, &key).await?;
+    CACHES.put_pack(key.clone(), sub_cache);
+    let pages = page_row_keys(&table, &key).await?;
+    if pages.is_empty() {
+        let messages = Arc::clone(&head.messages);
+        return Ok(window_from_messages(head, &messages, before, limit));
+    }
+    let mut collected: Vec<FeedMessage> = Vec::new();
+    for (_, page_key) in pages.iter().rev() {
+        let raw = table
+            .load_opt(COL_SNAPSHOT, page_key)
+            .await?
+            .unwrap_or_default();
+        let decoded = spawn_blocking(move || decode_pages(&[raw])).await??;
+        let page_messages = decoded.into_iter().flatten();
+        let eligible: Vec<FeedMessage> = page_messages
+            .filter(|message| {
+                before.is_none_or(|cursor| cursor_cmp(message, cursor) == std::cmp::Ordering::Less)
+            })
+            .collect();
+        if !eligible.is_empty() {
+            collected.splice(0..0, eligible);
+        }
+        if collected.len() > limit {
+            break;
+        }
+    }
+    let has_more = collected.len() > limit;
+    if has_more {
+        collected.drain(..collected.len() - limit);
+    }
+    let next_cursor = if has_more {
+        collected.first().map(MessageCursor::from_message)
+    } else {
+        None
+    };
+    let messages = Arc::new(collected);
+    let mut conversation = head;
+    conversation.messages = Arc::clone(&messages);
+    Ok(MessageWindow {
+        conversation: Arc::new(conversation),
+        messages,
+        has_more,
+        next_cursor,
+    })
+}
+
+fn window_from_messages(
+    mut head: LocalConversation,
+    all: &[FeedMessage],
+    before: Option<&MessageCursor>,
+    limit: usize,
+) -> MessageWindow {
+    let end = before.map_or(all.len(), |cursor| {
+        all.partition_point(|message| cursor_cmp(message, cursor) == std::cmp::Ordering::Less)
+    });
+    let start = end.saturating_sub(limit);
+    let window: Vec<FeedMessage> = all[start..end].to_vec();
+    let has_more = start > 0;
+    let next_cursor = if has_more {
+        window.first().map(MessageCursor::from_message)
+    } else {
+        None
+    };
+    let messages = Arc::new(window);
+    head.messages = Arc::clone(&messages);
+    MessageWindow {
+        conversation: Arc::new(head),
+        messages,
+        has_more,
+        next_cursor,
+    }
 }
 
 /// Save for a specific account — conversation creation only. Every other
@@ -489,6 +772,9 @@ pub async fn delete_for_account(account_id: &str, manifest_key: &str) -> Result<
     // `store_trait::delete_row`): a surviving sidecar would be reconciled back
     // and re-marked current against a re-created snapshot.
     delete_row(&table, &key).await?;
+    for (_, page) in page_row_keys(&table, &key).await? {
+        table.delete(COL_SNAPSHOT, &page).await?;
+    }
     CACHES.remove(&key);
     notify_committed(account_id, Some(manifest_key));
     Ok(())
@@ -502,6 +788,9 @@ async fn snapshot_keys(table: &Table, account_id: &str) -> Result<Vec<(String, B
         .into_iter()
         .filter_map(|key| {
             let manifest_key = str::from_utf8(&key[prefix.len()..]).ok()?.to_owned();
+            if manifest_key.contains('\0') {
+                return None;
+            }
             Some((manifest_key, key))
         })
         .collect())
@@ -519,26 +808,23 @@ pub async fn list_manifest_keys(account_id: &str) -> Result<Vec<String>> {
 
 /// Export all conversations for an account as `(manifest_key, packed bytes)`.
 ///
-/// Returns the raw Cap'n Proto snapshot rows — already versioned, so a later
-/// import validates them on first load like any other stored row. Used by the
-/// full-backup exporter.
+/// Materializes each conversation (head + page rows) back into one packed
+/// snapshot row, so backups keep the pre-split wire shape and older builds
+/// can still import them. Used by the full-backup exporter.
 pub async fn export_all_raw(account_id: &str) -> Result<Vec<(String, Vec<u8>)>> {
     let table = Table::open(CONV_TABLE, DUAL_FORMAT_TABLE_COLS).await?;
-    let loaded = try_join_all(snapshot_keys(&table, account_id).await?.into_iter().map(
-        |(manifest_key, key)| {
-            let table = &table;
-            async move {
-                Ok::<_, Error>(
-                    table
-                        .load_opt(COL_SNAPSHOT, &key)
-                        .await?
-                        .map(|bytes| (manifest_key, bytes.into())),
-                )
-            }
-        },
-    ))
-    .await?;
-    Ok(loaded.into_iter().flatten().collect())
+    let mut exported: Vec<(String, Vec<u8>)> = Vec::new();
+    for (manifest_key, key) in snapshot_keys(&table, account_id).await? {
+        let _guard = lock_store(&storage_key(account_id, &manifest_key)).await;
+        let (conv, _cache) = load_with_key(&key).await?;
+        let packed: Vec<u8> = spawn_blocking(move || {
+            let mut cache = SubModelCache::default();
+            pack_local_conversation(&conv, &mut cache)
+        })
+        .await??;
+        exported.push((manifest_key, packed));
+    }
+    Ok(exported)
 }
 
 /// Validate that raw bytes decode as a `LocalConversation` in a schema version

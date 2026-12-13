@@ -123,7 +123,7 @@ mod android_impl {
     }
 
     pub fn new_plugin() -> Result<SharePlugin, String> {
-        load_activity_plugin("com.debanjanbasu.po.SharePlugin", "SharePlugin")
+        load_activity_plugin(crate::config::app::SHARE_JNI_CLASS, "SharePlugin")
             .map(SharePlugin::from_global_ref)
     }
 }

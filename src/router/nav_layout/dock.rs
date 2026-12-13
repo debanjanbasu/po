@@ -80,20 +80,20 @@ fn NavItem(
             },
             oncontextmenu: move |e| e.prevent_default(),
             ondragstart: {
-                let data = nav_item_data;
+                let data = nav_item_data.clone();
                 move |_| {
                     last_drag_target.set(None);
-                    dragging.set(data);
+                    dragging.set(data.clone());
                     is_dragging.set(true);
                 }
             },
             ondragover: {
-                let data = nav_item_data;
+                let item_id = nav_item_data.id;
                 move |e| {
                     let dragged_id = dragging.read().id;
-                    if dragged_id != data.id && *last_drag_target.peek() != Some(data.id) {
-                        displace_item(dragged_id, data.id);
-                        last_drag_target.set(Some(data.id));
+                    if dragged_id != item_id && *last_drag_target.peek() != Some(item_id) {
+                        displace_item(dragged_id, item_id);
+                        last_drag_target.set(Some(item_id));
                     }
                     e.prevent_default();
                 }
@@ -107,14 +107,14 @@ fn NavItem(
                 last_drag_target.set(None);
             },
             ontouchstart: {
-                let data = nav_item_data;
+                let data = nav_item_data.clone();
                 move |e: TouchEvent| {
                     if let Some(t) = e.data().touches().into_iter().next() {
                         touch_start.set(Some((t.client_coordinates().x, t.client_coordinates().y)));
                     }
-                    dragging.set(data);
+                    dragging.set(data.clone());
                     last_drag_target.set(None);
-                    cached_item_count.set(nav_bar_items().peek().len());
+                    cached_item_count.set(nav_bar_items().peek().iter().filter(|i| i.enabled).count());
                     measure_dock(dock_rect, nav_el, first_item_el, last_item_el);
                 }
             },
@@ -148,7 +148,7 @@ fn NavItem(
                     })
                     .count()
                     .min(item_count - 1);
-                let Some(target) = nav_bar_items().peek().get(target_index).map(|item| item.id) else { return };
+                let Some(target) = nav_bar_items().peek().iter().filter(|item| item.enabled).nth(target_index).map(|item| item.id) else { return };
                 if Some(target) != *last_drag_target.peek() {
                     displace_item(dragging.read().id, target);
                     last_drag_target.set(Some(target));
@@ -166,7 +166,7 @@ fn NavItem(
             Link {
                 draggable: false,
                 class: "absolute inset-0 select-none",
-                to: nav_item_data.route,
+                to: nav_item_data.route.clone(),
                 active_class: "dock-active",
                 // Stable hook for e2e/automation: the dock link is an
                 // absolutely-positioned overlay, so the stable selector is
@@ -234,9 +234,13 @@ pub(super) fn DockSection() -> Element {
     let mut nav_el: Signal<Option<Rc<MountedData>>> = use_signal(|| None);
     let first_item_el: Signal<Option<Rc<MountedData>>> = use_signal(|| None);
     let last_item_el: Signal<Option<Rc<MountedData>>> = use_signal(|| None);
-    let nav_bar_items = &*nav_bar_items().read();
-    let item_len = nav_bar_items.len();
-
+    let visible_items: Vec<NavItemData> = nav_bar_items()
+        .read()
+        .iter()
+        .filter(|i| i.enabled)
+        .cloned()
+        .collect();
+    let item_len = visible_items.len();
     rsx! {
         div {
             class: "contents",
@@ -249,10 +253,10 @@ pub(super) fn DockSection() -> Element {
                     nav_el.set(Some(ev.data()));
                     measure_dock(dock_rect, nav_el, first_item_el, last_item_el);
                 },
-                {nav_bar_items.iter().enumerate().map(|(idx, item)| rsx! {
+                {visible_items.iter().enumerate().map(|(idx, item)| rsx! {
                     NavItem {
                         key: "{item.label}",
-                        nav_item_data: *item,
+                        nav_item_data: item.clone(),
                         dragging,
                         is_dragging,
                         dock_rect,

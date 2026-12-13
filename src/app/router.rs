@@ -1,10 +1,7 @@
 use crate::{
     components::{BiometricGate, PinGate, PostRegister, RestoreSplash},
     platform::deep_link,
-    router::{
-        AuthRoute, Route,
-        helpers::{app_state_is_hydrated, route_update_config},
-    },
+    router::{AuthRoute, Route, helpers::route_update_config},
     session::phase::{SESSION, SessionPhase},
 };
 use dioxus::prelude::*;
@@ -22,11 +19,14 @@ enum AuthPhase {
 
 #[component]
 pub fn ActiveRouter() -> Element {
+    // Splash only while restoring the session. Authenticated renders with
+    // in-memory defaults even before the persisted AppState row loads;
+    // shell hydration applies theme/nav/route reactively when it lands
+    // (persistence stays gated on `route_is_restored` in the helpers).
     let auth_phase = use_memo(|| match &*SESSION.read() {
         SessionPhase::Restoring => AuthPhase::Splash,
         SessionPhase::PendingBiometric(_) => AuthPhase::BiometricGate,
         SessionPhase::PendingSecondFactor(_) => AuthPhase::PinGate,
-        SessionPhase::Authenticated(_) if !app_state_is_hydrated() => AuthPhase::Splash,
         SessionPhase::Authenticated(user) if user.needs_onboarding() => AuthPhase::Onboarding,
         SessionPhase::Authenticated(_) => AuthPhase::Authenticated,
         SessionPhase::Anonymous => AuthPhase::Guest,

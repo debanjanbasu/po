@@ -2,14 +2,13 @@
 //! refresh, unread clearing, and session-scoped archive backfill.
 
 use dioxus::prelude::*;
-use veilid_core::{RecordKey, SharedSecret};
+use veilid_core::RecordKey;
 
 use crate::{
     chat::{
         conv_keys::verify_roster_binding,
         conversation,
-        feed::ParticipantFeedMeta,
-        record::{self, HydrationScope, hydrate_conversation, spawn_archive_backfill},
+        record::{self, HydrationScope, hydrate_conversation, mark_archive_pending},
         storage,
     },
     session::epoch as session,
@@ -33,56 +32,9 @@ impl OpenSignals {
     }
 }
 
-fn has_archive_backfill(feed_metas: &[Option<ParticipantFeedMeta>]) -> bool {
-    feed_metas
-        .iter()
-        .flatten()
-        .any(|feed_meta| !feed_meta.archive_root_key.is_empty())
-}
-
-fn spawn_cold_open_backfill(
-    conversation_key: String,
-    ctx: UserCtx,
-    feed_metas: Vec<Option<ParticipantFeedMeta>>,
-    secret: SharedSecret,
-    mut signals: OpenSignals,
-) {
-    spawn_archive_backfill(
-        signals.guard,
-        ctx,
-        conversation_key,
-        feed_metas,
-        secret,
-        move |result, conversation_key| {
-            if !signals.is_current(conversation_key) {
-                return;
-            }
-            match result {
-                Ok(_) => signals.load_state.with_mut(|state| {
-                    state.loading_head = false;
-                    state.loading_history = false;
-                    state.error = None;
-                }),
-                Err(error) => {
-                    report_nonfatal(
-                        "chat.hooks",
-                        "Failed to backfill conversation archives",
-                        format!("{conversation_key}: {error}"),
-                    );
-                    signals.load_state.set(ConversationLoadState {
-                        loading_head: false,
-                        loading_history: false,
-                        error: Some(
-                            "Older messages could not be loaded right now. New messages will still sync."
-                                .to_string(),
-                        ),
-                    });
-                }
-            }
-        },
-    );
-}
-
+/// Archives no longer spawn eagerly at cold-open (F5): the conversation is
+/// marked archive-pending and `backfill_archives_from_heads` runs when the
+/// view's window grows (scroll-up) via the hooks' load-older path.
 async fn refresh_local_roster(
     ck: &str,
     ctx: &UserCtx,
@@ -184,21 +136,18 @@ async fn hydrate_cold_open_conversation(
             if !signals.is_current(ck) {
                 return;
             }
-            let history_loading = has_archive_backfill(&hydrated.feed_metas);
+            let has_archives = hydrated.feed_metas.iter().any(|meta| {
+                meta.as_ref()
+                    .is_some_and(|meta| !meta.archive_root_key.is_empty())
+            });
+            if has_archives {
+                mark_archive_pending(ck);
+            }
             signals.load_state.set(ConversationLoadState {
                 loading_head: false,
-                loading_history: history_loading,
+                loading_history: false,
                 error: None,
             });
-            if history_loading {
-                spawn_cold_open_backfill(
-                    ck.to_string(),
-                    ctx.clone(),
-                    hydrated.feed_metas,
-                    hydrated.conv.conv_secret(),
-                    signals,
-                );
-            }
         }
         Err(e) => {
             // Same policy as the roster refresh above: an offline read is the
@@ -289,5 +238,6 @@ pub(super) async fn recover_conversation(
             true
         })
         .await;
+        conversation::update_meta_fields(&ck, None, None, Some(0));
     });
 }

@@ -56,7 +56,7 @@ pub fn Calendar(#[props(default)] events: Vec<CalendarEvent>) -> Element {
                 label { class: "form-control w-full",
                     span { class: "label-text mb-1", "Selected day" }
                     input {
-                        class: "input input-bordered w-full",
+                        class: "input w-full",
                         r#type: "date",
                         value: selected_day_value,
                         aria_label: "Selected day",

@@ -34,16 +34,20 @@
 //! using AEAD — no build-time secret is involved.
 
 use anyhow::{Context, Result, ensure};
+use dioxus::prelude::ReadableExt;
+use tokio::select;
 use veilid_core::CryptoSystem;
 
 use crate::{
     chat::{record::arm_and_catch_up, signal::publish_local_route},
-    helpers::{encryption::account_id_string, store_lock::lock_store},
+    global_state::network_status,
+    helpers::{async_utils::sleep_ms, encryption::account_id_string, store_lock::lock_store},
     nonfatal,
     session::{
         epoch::{SessionGuard, spawn_session_detached},
         phase::mutate_authenticated_user,
     },
+    sync::NETWORK_CHANGED,
 };
 
 mod auth;
@@ -114,35 +118,67 @@ pub async fn apply_pending_admission_effects(user: &User, guard: &SessionGuard) 
     Box::pin(pairing::apply_pending_device_login(user, guard)).await
 }
 
+/// Settle delay after the DHT-ready latch opens before the deferred Full
+/// resync runs: keeps it off the login critical path even on a warm
+/// session where DHT readiness is already true at admission.
+const DEFERRED_RESYNC_SETTLE_MS: u64 = 5_000;
+
+/// Poll fallback while waiting for the DHT-ready latch (covers a
+/// `NETWORK_CHANGED` notification the waiter missed between checks).
+const DEFERRED_RESYNC_POLL_MS: u64 = 5_000;
+
+/// Wait until record operations can succeed and no post-pairing hydration
+/// burst owns the identity pull. This is the same edge the initial-resync
+/// latch in `veilid::core::updates` retries on; here it only gates *when*
+/// the deferred task attempts its one Full resync.
+async fn wait_for_deferred_resync() {
+    loop {
+        let ready = network_status().peek().dht_ready() && !watcher::hydration_burst_active();
+        if ready {
+            sleep_ms(DEFERRED_RESYNC_SETTLE_MS).await;
+            let still_ready =
+                network_status().peek().dht_ready() && !watcher::hydration_burst_active();
+            if still_ready {
+                return;
+            }
+            continue;
+        }
+        select! {
+            () = NETWORK_CHANGED.notified() => {}
+            () = sleep_ms(DEFERRED_RESYNC_POLL_MS) => {}
+        }
+    }
+}
+
 /// Starts the session-scoped services for a fully admitted user.
 ///
 /// Must be called after admission effects are applied and the `SESSION`
-/// phase is `Authenticated` (services validate session state themselves):
+/// phase is `Authenticated` (services validate session state themselves).
 ///
-/// - route publication, rooted with the other session services,
-/// - startup-resync latch + one identity watch/resync: watches only deliver
-///   changes made while watching, so anything that happened while this
-///   device was offline must be fetched explicitly; the resync also arms
-///   the child record watches,
-/// - session-owned conversation watches: arm every indexed conversation and
-///   sweep for writes missed while logged out / offline.
+/// Three independent root-owned tasks (detached, not component-scoped:
+/// admission's caller unmounts on the SESSION write, and these must
+/// survive it — only an epoch change cancels them):
 ///
-/// The root-owned bootstrap survives caller unmount, but not an epoch change.
-/// With `paired` (device-login admission), the Full resync is skipped:
-/// `new_device_login` just pulled the identity record and
-/// `post_pairing_hydration` is pulling child records, conversations, and
-/// dict state concurrently. Only the child watches are armed so pushes land;
-/// the initial-resync latch runs the verifying Full resync once the
-/// hydration burst is over.
+/// - identity watch now: route publication + `start_identity` (plus child
+///   watch arming for the paired case, whose hydration owns the pulls),
+/// - `arm_and_catch_up(false)` immediately, from the local
+///   `ConversationIndex` — no identity resync in front of it,
+/// - deferred: once the DHT-ready latch opens (and any hydration burst is
+///   over) plus a settle delay, the Full `resync_identity`, then
+///   `arm_and_catch_up(true)`. The latch (`reset_initial_resync` below,
+///   retried on readiness edges in `veilid::core::updates`) still owns
+///   retries if that attempt fails; if an edge retry already landed the
+///   Full resync, this task observes the cleared latch and goes straight
+///   to the `sweep_all` pass.
 pub fn start_session_services(paired: bool) {
-    // Mark the startup resync pending BEFORE spawning it: at cold boot the
-    // network is often not usable yet, so these one-shot attempts fail and
-    // the first-connectivity edge (updates::workers) retries until one
-    // Full resync succeeds.
+    // Mark the startup resync pending BEFORE spawning the deferred task:
+    // at cold boot the network is often not usable yet, so the deferred
+    // attempt waits on the latch instead of failing one-shot, and the
+    // first-connectivity edge (updates::workers) retries until one Full
+    // resync succeeds.
     watcher::reset_initial_resync();
+
     spawn_session_detached(async move {
-        // Nested service tasks inherit the stable root scope, not the
-        // authentication component that admission is about to unmount.
         publish_local_route();
         nonfatal!(
             "user.watch_manager",
@@ -151,7 +187,16 @@ pub fn start_session_services(paired: bool) {
         );
         if paired {
             watch_manager::sync_children().await;
-        } else {
+        }
+    });
+
+    spawn_session_detached(async move {
+        arm_and_catch_up(false).await;
+    });
+
+    spawn_session_detached(async move {
+        wait_for_deferred_resync().await;
+        if watcher::initial_resync_pending() {
             watcher::resync_identity().await;
         }
         arm_and_catch_up(true).await;

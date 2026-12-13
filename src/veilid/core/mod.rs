@@ -31,10 +31,20 @@ use crate::veilid::config;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::veilid::store::clear_pins;
 use crate::{
-    config::{app::APP_ID, e2e},
+    config::{
+        app::{APP_ID, APP_NAME, APP_NAMESPACE, APP_ORG},
+        e2e,
+        veilid::{MAX_CONCURRENT_NATIVE, MAX_CONCURRENT_WASM},
+    },
     helpers::{async_utils::now_epoch_millis, spawn_blocking},
     sync::queue as sync_queue,
 };
+#[cfg(any(target_os = "ios", target_os = "android"))]
+/// Capabilities declined on metered radios (see `create_config`).
+const MOBILE_DISABLED_CAPABILITIES: [_; 2] = [
+    VEILID_CAPABILITY_RELAY,
+    VEILID_CAPABILITY_VALIDATE_DIAL_INFO,
+];
 
 use updates::{clear_update_ingress, install_update_ingress, update_callback};
 
@@ -58,9 +68,9 @@ fn create_config() -> VeilidConfig {
     let storage_directory: Option<String> = None;
 
     let mut config = VeilidConfig::new(
-        "po",
-        "debanjanbasu",
-        "com",
+        APP_NAME,
+        APP_ORG,
+        APP_NAMESPACE,
         storage_directory.as_deref(),
         None,
     );
@@ -84,9 +94,9 @@ fn create_config() -> VeilidConfig {
     // fewer operations queued behind a cold routing table. It is not a
     // throughput target.
     config.network.dht.max_concurrent_operations = if cfg!(target_arch = "wasm32") {
-        64
+        MAX_CONCURRENT_WASM
     } else {
-        512
+        MAX_CONCURRENT_NATIVE
     };
     // Capabilities this app never serves. It runs no tunnels, answers no
     // AppCall and stores no blocks, and `RELAY` and `VALIDATE_DIAL_INFO` are
@@ -98,10 +108,7 @@ fn create_config() -> VeilidConfig {
     // node where peers look for one.
     #[cfg(any(target_os = "ios", target_os = "android"))]
     {
-        config.capabilities.disable = vec![
-            VEILID_CAPABILITY_RELAY,
-            VEILID_CAPABILITY_VALIDATE_DIAL_INFO,
-        ];
+        config.capabilities.disable = MOBILE_DISABLED_CAPABILITIES.to_vec();
     }
     config
 }

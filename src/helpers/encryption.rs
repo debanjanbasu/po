@@ -10,7 +10,15 @@
 //! no build-time secret is needed and every build of the app derives the same
 //! key for the same account.
 
-use crate::{helpers::async_utils::spawn_blocking, veilid::core::ensure_local_api};
+/// Domain strings single-sourced in `config::crypto::domain`.
+pub use crate::config::crypto::domain::{
+    DHT_SECRET_DOMAIN_KEY, DHT_SECRET_MATERIAL_PREFIX, SCOPED_KEYPAIR_DOMAIN,
+};
+use crate::{
+    config::crypto::{ACCOUNT_ID_LEN, AccountId, KEY_LEN},
+    helpers::async_utils::spawn_blocking,
+    veilid::core::ensure_local_api,
+};
 use anyhow::{Context as _, Error, Result, anyhow, bail};
 use ed25519_dalek::SigningKey;
 use tokio::sync::OnceCell;
@@ -20,15 +28,7 @@ use veilid_core::{
 };
 use zeroize::Zeroizing;
 
-/// Constant domain key for the account-bound DHT secret derivation.
-///
-/// This is a domain separator baked into the binary, not a secret: it only
-/// keeps the app's derivations in their own domain. Secrecy comes from the
-/// Argon2 credential hash in the material, which depends on the password and
-/// the account ID. The domain key is a compile-time constant (this is the
-/// initial, and only, version — the app is unreleased), identical in every
-/// build: only someone who knows the password can derive the secret.
-pub const DHT_SECRET_DOMAIN_KEY: &[u8] = b"po:dht-secret:v1:domain-key:0123456789abcdef";
+// `DHT_SECRET_DOMAIN_KEY` is re-exported above from `config::crypto::domain`.
 
 /// Argon2id PHC hash of `password` salted with the account ID — the credential
 /// hash, and hence the DHT-secret input, of every account.
@@ -90,9 +90,9 @@ macro_rules! crypto_system {
 pub(crate) use crypto_system;
 
 /// Decodes a canonical 128-bit account ID (32 lowercase hexadecimal characters).
-pub fn account_id_bytes(account_id: &str) -> Result<[u8; 16]> {
+pub fn account_id_bytes(account_id: &str) -> Result<[u8; ACCOUNT_ID_LEN]> {
     let bytes = account_id.as_bytes();
-    if bytes.len() != 32
+    if bytes.len() != ACCOUNT_ID_LEN * 2
         || !bytes
             .iter()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
@@ -101,21 +101,21 @@ pub fn account_id_bytes(account_id: &str) -> Result<[u8; 16]> {
     }
     // Same validation as above, but the decode comes from the `hex` crate
     // instead of a manual radix parse.
-    let mut out = [0u8; 16];
+    let mut out = [0u8; ACCOUNT_ID_LEN];
     hex::decode_to_slice(account_id, &mut out).map_err(|_| anyhow!("invalid account ID"))?;
     Ok(out)
 }
 
 /// Encodes a 128-bit account ID as 32 lowercase hexadecimal characters.
-pub fn account_id_string(account_id: &[u8; 16]) -> String {
+pub fn account_id_string(account_id: &AccountId) -> String {
     hex::encode(account_id)
 }
 
-fn dht_secret_material(password_hash: &[u8], account_id: &[u8; 16]) -> Zeroizing<Vec<u8>> {
+fn dht_secret_material(password_hash: &[u8], account_id: &AccountId) -> Zeroizing<Vec<u8>> {
     let mut material = Zeroizing::new(Vec::with_capacity(
-        b"po:dht-secret:v1\0".len() + account_id.len() + password_hash.len(),
+        DHT_SECRET_MATERIAL_PREFIX.len() + account_id.len() + password_hash.len(),
     ));
-    material.extend_from_slice(b"po:dht-secret:v1\0");
+    material.extend_from_slice(DHT_SECRET_MATERIAL_PREFIX);
     material.extend_from_slice(account_id);
     material.extend_from_slice(password_hash);
     material
@@ -240,13 +240,13 @@ pub async fn derive_scoped_keypair(base: &KeyPair, scope: &str) -> Result<KeyPai
     data.extend_from_slice(scope.as_bytes());
     let digest = cs.generate_hash(&data);
 
-    let seed: Zeroizing<[u8; 32]> = Zeroizing::new(
+    let seed: Zeroizing<[u8; KEY_LEN]> = Zeroizing::new(
         digest
             .value()
             .bytes()
             .as_ref()
             .try_into()
-            .map_err(|_| anyhow!("hash digest is not 32 bytes"))?,
+            .map_err(|_| anyhow!("hash digest has wrong length"))?,
     );
     let signing = SigningKey::from_bytes(&seed);
     let public = signing.verifying_key().to_bytes();
@@ -259,7 +259,3 @@ pub async fn derive_scoped_keypair(base: &KeyPair, scope: &str) -> Result<KeyPai
         ),
     ))
 }
-
-/// Domain separator for [`derive_scoped_keypair`]. Never change — derived
-/// record ownership depends on it.
-const SCOPED_KEYPAIR_DOMAIN: &[u8] = b"po.scoped-keypair.v1";

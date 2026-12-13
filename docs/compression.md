@@ -260,7 +260,7 @@ All read/merge/write training mutations use an explicit captured account ID. `pe
 
 ### Stage 4: Trainer (`trainer.rs`)
 
-A background task spawned via `spawn_trainer()` that wakes on `TRAIN_NOTIFY` (set by the sample collector on flush — the only wake source; the fixed hourly fallback wake and its `TRAINING_INTERVAL_MS` constant are gone). Each `maybe_train` run returns the delay the loop arms next:
+A background task spawned lazily via `spawn_trainer()` on the first sample flush (per-epoch deduped; never at startup/auth) that wakes on `TRAIN_NOTIFY` (set by the sample collector on flush — the only wake source; the fixed hourly fallback wake and its `TRAINING_INTERVAL_MS` constant are gone). Each `maybe_train` run returns the delay the loop arms next:
 
 - **Too soon since `last_training`** → sleep exactly until `last_training + MIN_TRAINING_INTERVAL_SECS`, floored at `TRAIN_RETRY_FLOOR_MS` (60 s) so the epoch-second comparison cannot spin.
 - **Nothing pending** (no active account, below `MIN_TRAINING_SAMPLES`, or a run just finished) → block on `TRAIN_NOTIFY` with no timer.
@@ -304,7 +304,7 @@ When dictionaries are swapped, data compressed with old versions should be migra
 
 **Scan cost:** one `get_keys` listing per column of the 14 structured tables (24 columns) plus one raw `TableDB` read per existing key, which copies that row's compressed blob only to read its 8-byte frame header. No row is decompressed, and the scan retains only the `(column, key)` of a stale row — not its bytes, which would hold the whole table's stale payload for the length of a migration that typically touches thousands of rows. `migrate_table` reloads the one row it works on (`compare_and_swap_raw` re-reads it under the row lock anyway), and its `Bytes::clone` for that CAS is a refcount bump, not a copy. The hourly fallback is the only wake that can pay the scan for nothing, which is what the marker below removes.
 
-**Trigger policy (`spawn_recompressor`):** Wakes on `RECOMPRESS_NOTIFY` or the 1-hour fallback.
+**Trigger policy (`spawn_recompressor`):** Spawned lazily on first dictionary activation (`ensure_recompressor`, per-epoch deduped; never at startup/auth). Wakes on `RECOMPRESS_NOTIFY` or the 1-hour fallback.
 
 **Web: the expensive half waits for a hidden page.** Past the marker check, a cycle is a full scan plus inline decompress/recompress per stale row — on the single thread web has, and `spawn_blocking` is a label there, not an offload. So on web the cycle returns early (`platform::lifecycle::defer_heavy_work`) while the page is visible, having recorded nothing: the work stays pending, and the loop's delay becomes `DEFERRED_RESUME_MS` (1 minute) instead of the hour, so the pass lands on the first hidden moment — backgrounding, tab switch, or screen lock. A no-op wake stays on the hourly cadence, because it never reaches the gate. Rows also yield a macrotask each (`sleep_ms(0)`), so a cycle interrupted by the page becoming visible again does not hold the first paint off for the length of a burst.
 

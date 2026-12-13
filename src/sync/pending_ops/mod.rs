@@ -2,14 +2,18 @@
 //!
 //! Operations are persisted to `TableDB` when offline and processed when network
 //! becomes available. Failed operations after max retries move to dead-letter queue.
-//! There is no in-memory index layer: `TableDB` is the source of truth and
-//! every read loads both columns and filters/sorts in memory (see
-//! `storage::load_all_rows`, whose first load after a restart prunes crash
-//! residue and seeds the counters below).
+//! `TableDB` is the durable store; an in-memory index (see `index` module)
+//! is built once at first load via the existing crash-residue prune path in
+//! `storage` and then kept current by the storage primitives, so enqueue /
+//! count / list-ready / drain paths are O(1) index deltas with no per-call
+//! full decode. The two-column persistence format is unchanged.
 //! See also: docs/sync-pipeline.md.
 
 mod dead_letter;
 mod flow;
+#[allow(clippy::redundant_pub_crate)]
+// effective vis capped by private `sync`; `crate::storage` consumes via re-export
+pub(crate) mod index;
 mod storage;
 
 use std::{
@@ -21,7 +25,7 @@ use anyhow::{Result, anyhow};
 use tokio::sync::OwnedMutexGuard;
 
 use crate::{
-    helpers::{capnp::capnp_u32, framing, store_lock::lock_store},
+    helpers::{framing, store_lock::lock_store},
     models::pending_operation::{DedupTarget, OpType, PendingOperation},
     storage::{
         background_errors::{clear_op_errors, report_nonfatal},
@@ -31,12 +35,12 @@ use crate::{
 
 pub use dead_letter::{
     dismiss_all_dead_letters, dismiss_from_dead_letter, retry_all_dead_letters,
-    retry_from_dead_letter,
+    retry_from_dead_letter, schedule_dead_letter_reconnect_retries,
 };
 pub use flow::{complete, complete_matching, enqueue, move_to_dead_letter, update_op};
-use storage::{
-    delete_both_rows, delete_op, load_all_rows, load_op_opt, store_op, store_op_replacing,
-};
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) use index::{counts_cached, is_loaded, load_op_opt};
+use storage::{delete_both_rows, delete_op, store_op, store_op_replacing};
 
 pub const PENDING_OPS_TABLE: &str = "po_pending_ops";
 pub const PENDING_OPS_COLS: u32 = 2;
@@ -228,29 +232,28 @@ pub fn next_sequence_number() -> u64 {
 // Queries
 // ---------------------------------------------------------------------------
 
-/// Queue lengths are bounded by practical operation volume; overflow clamps.
+/// Queue lengths from the in-memory index's atomic mirrors (built on first
+/// load); overflow clamps via `capnp_u32` in `counts_cached`.
 pub async fn queue_counts() -> (u32, u32) {
-    match load_all_rows().await {
-        Ok((pending, dead)) => (capnp_u32(pending.len()), capnp_u32(dead.len())),
-        Err(error) => {
-            report_nonfatal("sync.pending_ops", "Failed to count queue rows", error);
-            (0, 0)
-        }
+    if let Err(error) = index::ensure_loaded().await {
+        report_nonfatal("sync.pending_ops", "Failed to count queue rows", error);
+        return (0, 0);
     }
+    index::counts_cached()
 }
 
 pub async fn list_dead_letter() -> Result<Vec<PendingOperation>> {
-    Ok(load_all_rows().await?.1)
+    index::dead_snapshot().await
 }
 
 pub async fn list_pending() -> Result<Vec<PendingOperation>> {
-    Ok(load_all_rows().await?.0)
+    index::pending_snapshot().await
 }
 
 /// Whether any pending op is ready to run at `now`.
 pub async fn has_ready_pending(now: u64) -> bool {
-    match load_all_rows().await {
-        Ok((pending, _)) => pending.iter().any(|op| op.scheduled_at <= now),
+    match index::ensure_loaded().await {
+        Ok(()) => index::has_ready(now).await,
         Err(error) => {
             report_nonfatal(
                 "sync.pending_ops",
@@ -266,29 +269,18 @@ pub async fn has_ready_pending(now: u64) -> bool {
 /// wake timestamp for the earliest future-scheduled op, if any. Ops come
 /// back in (`scheduled_at`, `sequence_number`, id) order.
 pub async fn list_ready_pending(now: u64) -> Result<(Vec<PendingOperation>, Option<u64>)> {
-    let (pending, _) = load_all_rows().await?;
-    let mut ready = Vec::new();
-    let mut next_wake_at = None;
-    for op in pending {
-        if op.scheduled_at > now {
-            next_wake_at = Some(op.scheduled_at);
-            break;
-        }
-        ready.push(op);
-    }
-    Ok((ready, next_wake_at))
+    index::ready(now).await
 }
 
 /// Returns `true` if this op is still the current owner of its pending queue
-/// row: the stored row exists with the same `id` + `sequence_number`. A
+/// row: the indexed row exists with the same `id` + `sequence_number`. A
 /// squash replaces the row under a fresh id, and the first-load prune
 /// removes dedup losers, so the single-row check is the whole test. A failed
-/// load reads as not-owned (the caller skips this dispatch; the op is
+/// first load reads as not-owned (the caller skips this dispatch; the op is
 /// retried on a later drain).
 pub async fn owns_queue_row(op: &PendingOperation) -> bool {
-    match load_op_opt(COL_PENDING, op.id).await {
-        Ok(Some(stored)) => stored.sequence_number == op.sequence_number,
-        Ok(None) => false,
+    match index::ensure_loaded().await {
+        Ok(()) => index::owns_pending(op.id, op.sequence_number),
         Err(error) => {
             report_nonfatal(
                 "sync.pending_ops",
@@ -305,7 +297,8 @@ pub async fn owns_queue_row(op: &PendingOperation) -> bool {
 // ---------------------------------------------------------------------------
 
 pub async fn delete_all_for_account(_username: &str, account_id: &str) -> Result<()> {
-    let (pending, dead_letter) = load_all_rows().await?;
+    let pending = list_pending().await?;
+    let dead_letter = list_dead_letter().await?;
     // Rows are matched on the persisted identity key alone; ids are globally
     // unique, so no other account's row can be swept in.
     let pending_rows: Vec<PendingOperation> = pending

@@ -2,7 +2,7 @@
 
 use crate::{
     components::{
-        Account, Ai, Calendar, Calls, Chat, ChatConversation, LoginSignup, PageNotFound, Pairing,
+        Account, Calendar, Calls, Chat, ChatConversation, LoginSignup, PageNotFound, Pairing,
         Profile, Security, Snapshots, Totp,
     },
     router::nav_layout::NavLayout,
@@ -23,7 +23,7 @@ pub enum AuthRoute {
 }
 
 /// Main application routes, wrapped in `NavLayout` for the dock navigation.
-#[derive(Routable, Clone, Default, PartialEq, Eq)]
+#[derive(Routable, Clone, Debug, Default, PartialEq, Eq)]
 #[rustfmt::skip]
 pub enum Route {
     #[layout(NavLayout)]
@@ -49,8 +49,6 @@ pub enum Route {
         Chat,
         #[route("/chat/:conversation_key")]
         ChatConversation { conversation_key: String },
-        #[route("/ai")]
-        Ai,
         #[route("/calendar")]
         Calendar,
         #[route("/calls")]

@@ -11,7 +11,7 @@
 use anyhow::{Context, Result, bail};
 use autosurgeon::{Hydrate, Reconcile};
 use veilid_core::bytes::Bytes;
-use veilid_core::{KeyPair, RecordKey, SharedSecret};
+use veilid_core::{DHTReportScope, KeyPair, RecordKey, SharedSecret, ValueSubkeyRangeSet};
 
 use crate::{
     compression::codec::{self as compression, DictionaryId},
@@ -147,7 +147,21 @@ pub async fn publish_to_dht(
 /// `with_record` call. Called by the DHT watcher when the identity record changes.
 pub async fn check_and_sync(identity_key: RecordKey, secret: &SharedSecret) -> Result<()> {
     store::with_record(&identity_key, None::<&KeyPair>, |key| async move {
-        let Some(meta_bytes) = store::load_structured(&key, SUBKEY_DICT_META, secret, true).await?
+        // Inspect-first (mirrors identity sync): when neither dictionary
+        // subkey is newer online than this device's local record store,
+        // the metadata read below is a local cache read, not a forced DHT
+        // read — the version/install checks that follow still run on the
+        // cached metadata. A failed inspect forces the read, as before.
+        let dict_range: ValueSubkeyRangeSet =
+            [SUBKEY_DICT_META, SUBKEY_DICT_BLOB].into_iter().collect();
+        let dict_newer = store::inspect_record(&key, Some(dict_range), DHTReportScope::SyncGet)
+            .await
+            .map_or(true, |report| {
+                let newer = report.newer_online_subkeys();
+                newer.contains(SUBKEY_DICT_META) || newer.contains(SUBKEY_DICT_BLOB)
+            });
+        let Some(meta_bytes) =
+            store::load_structured(&key, SUBKEY_DICT_META, secret, dict_newer).await?
         else {
             return Ok(());
         };

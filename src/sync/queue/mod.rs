@@ -74,26 +74,6 @@ pub fn clear_account_deleted(account_id: &str) {
 
 // ── Lane execution & nudging ─────────────────────────────────────────────────
 
-/// Scope bits for the same-account sync nudge sent after this op type
-/// publishes. Conversation record ops are excluded: peers learn via
-/// `NewData` signals and sibling devices watch those records directly.
-const fn nudge_scope_for(op_type: OpType) -> u8 {
-    match op_type {
-        OpType::Profile | OpType::Security | OpType::ProfileAndSecurity | OpType::AppState => {
-            config::nudge::SCOPE_CORE
-        }
-        OpType::ReencryptSubkeys => config::nudge::SCOPE_FULL,
-        OpType::Totp => config::nudge::SCOPE_TOTP,
-        OpType::ChatContacts => config::nudge::SCOPE_CONTACTS,
-        OpType::Chat => config::nudge::SCOPE_CONVERSATIONS,
-        OpType::DictPublish => config::nudge::SCOPE_DICT,
-        OpType::CreateIdentity
-        | OpType::ConvFeedSync
-        | OpType::ConvRecordCreate
-        | OpType::ConvInviteSignal => 0,
-    }
-}
-
 // Lane-level lease: intentionally held across the lane's DHT operations to
 // amortize acquisition; dropping per-op would serialize the lane.
 async fn execute_lane(ops: Vec<PendingOperation>) {
@@ -119,7 +99,7 @@ async fn execute_lane(ops: Vec<PendingOperation>) {
             Ok(ExecuteOutcome::Stale) => {}
             Ok(ExecuteOutcome::DeletedAccount) => queue.handle_deleted_account_drop(op).await,
             Ok(ExecuteOutcome::Dispatched) => {
-                nudge_scope |= nudge_scope_for(op_type);
+                nudge_scope |= op_type.registration().nudge_scope;
                 queue.handle_success(op).await;
             }
             Err(error) => queue.handle_failure(op, error).await,
@@ -139,9 +119,9 @@ async fn execute_lane(ops: Vec<PendingOperation>) {
 // ── Drain loop & worker ──────────────────────────────────────────────────────
 
 /// Harness seam: a drain cycle finished and no ready op is left, so the
-/// queue is genuinely drained. Counts come from a fresh load of both
-/// queue columns — every pending row (including future-scheduled retries)
-/// and every dead-letter row.
+/// queue is genuinely drained. Counts come from the in-memory pending-op
+/// index — every pending row (including future-scheduled retries) and
+/// every dead-letter row.
 async fn report_drain_completed() {
     if !config::e2e::enabled() {
         return;
@@ -323,7 +303,7 @@ impl SyncQueue {
         });
     }
 
-    pub(super) fn schedule_wake_if_earlier_inner(&self, scheduled_at: u64) {
+    pub(crate) fn schedule_wake_if_earlier_inner(&self, scheduled_at: u64) {
         let mut current = self.next_wake_ms.load(Ordering::Acquire);
         loop {
             if current != 0 && current <= scheduled_at {

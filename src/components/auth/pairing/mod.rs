@@ -8,7 +8,8 @@ mod pair_mode;
 mod share_mode;
 
 use crate::{
-    components::shared::{CenteredPage, OrDividerLink},
+    components::shared::CenteredPage,
+    router::{AuthRoute, Route},
     session::phase::SESSION,
 };
 use dioxus::prelude::{ReadableExt, *};
@@ -18,6 +19,13 @@ use dioxus::prelude::{ReadableExt, *};
 #[component]
 pub fn Pairing() -> Element {
     let is_logged_in = use_memo(move || SESSION.read().authenticated_user().is_some());
+    // Reactive read of the platform permission signal: returning from system
+    // settings with a new answer re-renders this banner immediately.
+    #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
+    let local_network_denied =
+        use_memo(|| *crate::platform::native_bridge::local_network_granted().read() == Some(false));
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
+    let local_network_denied = use_memo(|| false);
 
     rsx! {
         CenteredPage {
@@ -25,32 +33,32 @@ pub fn Pairing() -> Element {
             width: "max-w-xs",
             fieldset {
                 class: "fieldset w-full max-w-xs mx-auto gap-2 my-12",
-                {
-                    #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
-                    if crate::platform::native_bridge::local_network_granted() == Some(false) {
-                        rsx! {
-                            p {
-                                class: "text-error text-sm text-center",
-                                role: "alert",
-                                "Local network access is denied, so this device cannot reach the "
-                                "device you are pairing with. Allow it in system settings, then try again."
-                            }
-                        }
-                    } else {
-                        rsx! {}
+                if local_network_denied() {
+                    p {
+                        class: "text-error text-sm text-center",
+                        role: "alert",
+                        "Local network access is denied, so this device cannot reach the "
+                        "device you are pairing with. Allow it in system settings, then try again."
                     }
-                    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
-                    rsx! {}
                 }
                 if is_logged_in() {
                     share_mode::ShareModeSection {}
                 } else {
                     pair_mode::PairModeSection {}
                 }
+                div { class: "divider opacity-60", "OR" }
                 if is_logged_in() {
-                    OrDividerLink { href: "/account", label: "Back to account" }
+                    Link {
+                        class: "btn btn-ghost w-full btn-sm",
+                        to: Route::Account,
+                        "Back to account"
+                    }
                 } else {
-                    OrDividerLink { href: "/", label: "Back to login" }
+                    Link {
+                        class: "btn btn-ghost w-full btn-sm",
+                        to: AuthRoute::LoginSignup,
+                        "Back to login"
+                    }
                 }
             }
         }

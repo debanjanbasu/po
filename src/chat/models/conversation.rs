@@ -84,6 +84,13 @@ pub struct ConversationMetaSnapshot {
     /// Bumped when new messages are merged from a remote feed, so the
     /// conversation-view `meta_version` memo triggers a message refresh.
     pub last_feed_update: u64,
+    /// Truncated preview of the latest message, for chat-list rows derived
+    /// from `conversation_meta()` (C1). Written wherever the index entry's
+    /// preview is written; `None` until the first message is seen.
+    pub preview: Option<Arc<str>>,
+    /// Unread count mirroring `ConversationEntry::unread_count`: incremented
+    /// by the same merge delta, cleared when the conversation is opened.
+    pub unread: u32,
 }
 
 pub fn ensure_meta_entry(conv_key: &str) {
@@ -115,6 +122,44 @@ pub fn touch_last_feed_update(conv_key: &str) {
                 now_epoch_millis().max(entry.last_feed_update.saturating_add(1));
         }
     });
+}
+
+/// Writes `preview`/`unread` on a conversation's meta snapshot (C1),
+/// creating the entry if needed so chat-list rows can derive from
+/// `conversation_meta()` for conversations never opened on this device.
+/// `unread_set` wins over `unread_delta` when both are given.
+pub fn update_meta_fields(
+    conv_key: &str,
+    preview: Option<Arc<str>>,
+    unread_delta: Option<u32>,
+    unread_set: Option<u32>,
+) {
+    conversation_meta().with_mut(|map| {
+        let entry = map.entry(Arc::from(conv_key)).or_default();
+        if let Some(preview) = preview {
+            entry.preview = Some(preview);
+        }
+        if let Some(unread) = unread_set {
+            entry.unread = unread;
+        } else if let Some(delta) = unread_delta {
+            entry.unread = entry.unread.saturating_add(delta);
+        }
+    });
+}
+
+/// The chat-list preview text for a message: control chars stripped
+/// (newlines/tabs become a space), truncated to
+/// [`config::chat::PREVIEW_MAX_CHARS`].
+fn preview_text(content: &str) -> String {
+    content
+        .chars()
+        .filter_map(|c| match c {
+            '\n' | '\t' | '\r' => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .take(config::chat::PREVIEW_MAX_CHARS)
+        .collect()
 }
 
 pub(in crate::chat) fn touch_all_last_feed_updates() {
@@ -324,18 +369,8 @@ pub(in crate::chat) async fn update_conversation_preview_for_account(
     timestamp: u64,
     unread_delta: Option<u32>,
 ) -> Result<()> {
-    // Strip control chars before truncation: newlines/tabs become a space so a
-    // multi-line message can't break the chat-list row layout; other control
-    // chars are dropped entirely.
-    let preview: String = content
-        .chars()
-        .filter_map(|c| match c {
-            '\n' | '\r' | '\t' => Some(' '),
-            c if c.is_control() => None,
-            c => Some(c),
-        })
-        .take(config::chat::PREVIEW_MAX_CHARS)
-        .collect();
+    let preview: String = preview_text(content);
+    let preview_arc: Arc<str> = Arc::from(preview.as_str());
 
     mutate_entry_for_account(ctx, conv_key, |entry| {
         let counted = if let Some(delta) = unread_delta
@@ -359,5 +394,11 @@ pub(in crate::chat) async fn update_conversation_preview_for_account(
         true
     })
     .await?;
+    // C1: mirror preview/unread onto the reactive meta snapshot. Every
+    // preview writer funnels through here (watcher merge, hydration, send),
+    // and the unread delta mirrors the index increment above exactly.
+    let counted_delta =
+        unread_delta.filter(|delta| *delta > 0 && !manager::is_open_conversation(conv_key));
+    update_meta_fields(conv_key, Some(preview_arc), counted_delta, None);
     Ok(())
 }

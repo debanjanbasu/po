@@ -44,11 +44,9 @@ use zeroize::Zeroizing;
 /// names the frame layout; anything else is rejected. This is the initial
 /// version — the app is unreleased, so there is no history to carry.
 const PAIRING_VERSION: u8 = 1;
-/// Constant domain key for the pairing payload key — a domain separator, not
-/// a secret. The payload key's entropy is the account's Argon2 credential
-/// hash (password + account ID) plus the one-time PIN.
-const PAIRING_DOMAIN_KEY: &[u8] = b"po:pair:v1:domain-key:0123456789abcdef";
-const PAIRING_ACCOUNT_ID_LEN: usize = 16;
+/// Pairing domain key single-sourced in `config::crypto::domain`.
+const PAIRING_DOMAIN_KEY: &[u8] = config::crypto::domain::PAIRING_DOMAIN_KEY;
+const PAIRING_ACCOUNT_ID_LEN: usize = config::crypto::ACCOUNT_ID_LEN;
 /// Body layout: version(1) + expiry(8) + kind(4) + record key(65) +
 /// keypair(64) + account ID(16). The outer frame repeats the account ID in
 /// the clear so the joiner can key the AEAD before decrypting.
@@ -94,9 +92,9 @@ pub enum PairingError {
 /// (Argon2id over the password, salted with the account ID) plus the PIN.
 fn pairing_key_material(password_hash: &[u8], pin: &str) -> Zeroizing<Vec<u8>> {
     let mut material = Zeroizing::new(Vec::with_capacity(
-        b"po:pair:v1:".len() + password_hash.len() + pin.len(),
+        config::crypto::domain::PAIRING_KEY_MATERIAL_PREFIX.len() + password_hash.len() + pin.len(),
     ));
-    material.extend_from_slice(b"po:pair:v1:");
+    material.extend_from_slice(config::crypto::domain::PAIRING_KEY_MATERIAL_PREFIX);
     material.extend_from_slice(password_hash);
     material.extend_from_slice(pin.as_bytes());
     material
@@ -107,7 +105,7 @@ fn pairing_key_material(password_hash: &[u8], pin: &str) -> Zeroizing<Vec<u8>> {
 fn encode_plaintext(
     dht_key: &RecordKey,
     keypair: &KeyPair,
-    account_id: &[u8; 16],
+    account_id: &[u8; config::crypto::ACCOUNT_ID_LEN],
     expires_at: u64,
 ) -> Vec<u8> {
     let mut raw = Vec::with_capacity(PAIRING_PLAINTEXT_LEN);
@@ -120,7 +118,7 @@ fn encode_plaintext(
         raw.extend_from_slice(&enc.bytes());
     } else {
         raw.push(0);
-        raw.extend_from_slice(&[0u8; 32]);
+        raw.extend_from_slice(&[0u8; config::crypto::KEY_LEN]);
     }
     raw.extend_from_slice(&keypair.ref_value().key().bytes());
     raw.extend_from_slice(&keypair.ref_value().secret().bytes());
@@ -140,26 +138,33 @@ fn decode_plaintext(data: &[u8]) -> Result<(RecordKey, KeyPair, String, u64), Pa
     }
 
     let expires_at = u64::from_le_bytes(
-        payload[0..8]
+        payload[config::pairing::OFF_EXPIRES..config::pairing::OFF_EXPIRES + 8]
             .try_into()
             .map_err(|_| PairingError::InvalidPayloadBytes)?,
     );
     let kind = CryptoKind::new(
-        payload[8..12]
+        payload[config::pairing::OFF_KIND..config::pairing::OFF_KIND + 4]
             .try_into()
             .map_err(|_| PairingError::InvalidPayloadBytes)?,
     );
-    let encryption_key = match payload[44] {
-        1 => Some(BareSharedSecret::new(&payload[45..77])),
+    let encryption_key = match payload[config::pairing::OFF_ENC_FLAG] {
+        1 => Some(BareSharedSecret::new(
+            &payload[config::pairing::OFF_ENC_KEY..config::pairing::OFF_PUBKEY],
+        )),
         0 => None,
         _ => return Err(PairingError::InvalidPayloadBytes),
     };
-    let dht_bare = BareRecordKey::new(BareOpaqueRecordKey::new(&payload[12..44]), encryption_key);
-    let bare_kp = BareKeyPair::new(
-        BarePublicKey::new(&payload[77..109]),
-        BareSecretKey::new(&payload[109..141]),
+    let dht_bare = BareRecordKey::new(
+        BareOpaqueRecordKey::new(
+            &payload[config::pairing::OFF_DHT_KEY..config::pairing::OFF_ENC_FLAG],
+        ),
+        encryption_key,
     );
-    let account_id_start = config::pairing::PAIRING_PAYLOAD_LEN;
+    let bare_kp = BareKeyPair::new(
+        BarePublicKey::new(&payload[config::pairing::OFF_PUBKEY..config::pairing::OFF_SECRET]),
+        BareSecretKey::new(&payload[config::pairing::OFF_SECRET..config::pairing::OFF_ACCOUNT_ID]),
+    );
+    let account_id_start = config::pairing::OFF_ACCOUNT_ID;
     let account_id_end = account_id_start + PAIRING_ACCOUNT_ID_LEN;
     let account_id: &[u8; PAIRING_ACCOUNT_ID_LEN] = payload[account_id_start..account_id_end]
         .try_into()
@@ -369,7 +374,7 @@ async fn decrypt_pairing_secret(
 /// Extracts the base64 payload from pairing input.
 ///
 /// Accepts multiline share bundles, `po://pair?data=...`, canonical
-/// universal/app-link paths (`https://po-ai.pages.dev/p/...`), and raw
+/// universal/app-link paths (`{SHARE_BASE_URL}/p/...`), and raw
 /// payloads. URL parsing is delegated to [`share_urls::parse_share_url`] so
 /// pairing intake and share generation stay in sync.
 #[must_use]

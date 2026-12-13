@@ -10,8 +10,7 @@ use crate::{
     components::{
         settings::shell::SettingsCard,
         shared::{
-            AutoSubmitGate, ConfirmModal, ModalDialog, RetryButton, Spinner, SpinnerSize,
-            close_modal_dialog,
+            AutoSubmitGate, ConfirmModal, ModalDialog, Spinner, SpinnerSize, close_modal_dialog,
         },
     },
     config::backup::MAX_FILE_BYTES,
@@ -318,15 +317,6 @@ pub(super) fn ImportPasswordModal(import_dialog_id: String, mut state: ImportSta
                             state.error.set(None);
                             state.password.set(next);
                         },
-                        onkeydown: move |ev| {
-                            if ev.key() == Key::Named(NamedKey::Enter) && !(state.importing)() {
-                                let password = state.password.read().clone();
-                                if !password.is_empty() {
-                                    password_gate.claim(password.clone());
-                                    start_decrypt(password);
-                                }
-                            }
-                        },
                     }
                 }
                 if (state.importing)() {
@@ -339,16 +329,6 @@ pub(super) fn ImportPasswordModal(import_dialog_id: String, mut state: ImportSta
                 }
                 if let Some(err) = &(state.error)() {
                     p { class: "text-error text-xs", "{err}" }
-                    RetryButton {
-                        class: "btn-xs",
-                        onclick: move |()| {
-                            let password = state.password.read().clone();
-                            if !password.is_empty() {
-                                password_gate.claim(password.clone());
-                                start_decrypt(password);
-                            }
-                        },
-                    }
                 }
             }
         }

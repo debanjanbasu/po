@@ -3,7 +3,7 @@
 //! Groups related `GlobalSignal`s into a single access point to reduce
 //! scattered statics and improve discoverability.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, str::FromStr, sync::Arc};
 
 use crate::{
     chat::conversation::ConversationMetaSnapshot, router::nav_item::NavItemData,
@@ -34,11 +34,7 @@ impl Theme {
 
     #[must_use]
     pub fn from_persisted(value: &str) -> Self {
-        match value {
-            "light" => Self::Light,
-            "dark" => Self::Dark,
-            _ => Self::System,
-        }
+        Self::from_str(value).unwrap_or_default()
     }
 
     #[must_use]
@@ -47,6 +43,19 @@ impl Theme {
             Self::System => Self::Light,
             Self::Light => Self::Dark,
             Self::Dark => Self::System,
+        }
+    }
+}
+
+impl FromStr for Theme {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "system" => Ok(Self::System),
+            "light" => Ok(Self::Light),
+            "dark" => Ok(Self::Dark),
+            _ => Err(()),
         }
     }
 }

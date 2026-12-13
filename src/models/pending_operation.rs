@@ -108,6 +108,12 @@ pub struct OpRegistration {
     pub requires_identity: bool,
     /// Registered sync surface, or [`RegisteredSurface::None`].
     pub surface: RegisteredSurface,
+    /// Same-account sync nudge scope bits sent after this op type publishes
+    /// (`config::nudge::SCOPE_*` values; wire contract, never reassign).
+    /// `0` = no nudge: conversation record ops are excluded because peers
+    /// learn via `NewData` signals and sibling devices watch those records
+    /// directly.
+    pub nudge_scope: u8,
 }
 
 /// Type of sync operation to execute against the DHT.
@@ -165,78 +171,91 @@ impl OpType {
                 display_name: "Profile",
                 requires_identity: true,
                 surface: RegisteredSurface::Profile,
+                nudge_scope: crate::config::nudge::SCOPE_CORE,
             },
             Self::Security => OpRegistration {
                 family: OpFamily::Identity,
                 display_name: "Security",
                 requires_identity: true,
                 surface: RegisteredSurface::Security,
+                nudge_scope: crate::config::nudge::SCOPE_CORE,
             },
             Self::ProfileAndSecurity => OpRegistration {
                 family: OpFamily::Identity,
                 display_name: "Profile+Security",
                 requires_identity: true,
                 surface: RegisteredSurface::None,
+                nudge_scope: crate::config::nudge::SCOPE_CORE,
             },
             Self::AppState => OpRegistration {
                 family: OpFamily::System,
                 display_name: "App State",
                 requires_identity: true,
                 surface: RegisteredSurface::AppState,
+                nudge_scope: crate::config::nudge::SCOPE_CORE,
             },
             Self::Totp => OpRegistration {
                 family: OpFamily::Identity,
                 display_name: "TOTP",
                 requires_identity: true,
                 surface: RegisteredSurface::Totp,
+                nudge_scope: crate::config::nudge::SCOPE_TOTP,
             },
             Self::Chat => OpRegistration {
                 family: OpFamily::Conversation,
                 display_name: "Chat",
                 requires_identity: true,
                 surface: RegisteredSurface::ConversationIndex,
+                nudge_scope: crate::config::nudge::SCOPE_CONVERSATIONS,
             },
             Self::ChatContacts => OpRegistration {
                 family: OpFamily::Identity,
                 display_name: "Contacts",
                 requires_identity: true,
                 surface: RegisteredSurface::ContactList,
+                nudge_scope: crate::config::nudge::SCOPE_CONTACTS,
             },
             Self::CreateIdentity => OpRegistration {
                 family: OpFamily::Identity,
                 display_name: "Identity",
                 requires_identity: false,
                 surface: RegisteredSurface::None,
+                nudge_scope: 0,
             },
             Self::ReencryptSubkeys => OpRegistration {
                 family: OpFamily::Identity,
                 display_name: "Re-encrypt",
                 requires_identity: true,
                 surface: RegisteredSurface::None,
+                nudge_scope: crate::config::nudge::SCOPE_FULL,
             },
             Self::DictPublish => OpRegistration {
                 family: OpFamily::System,
                 display_name: "Dictionary sync",
                 requires_identity: true,
                 surface: RegisteredSurface::None,
+                nudge_scope: crate::config::nudge::SCOPE_DICT,
             },
             Self::ConvFeedSync => OpRegistration {
                 family: OpFamily::Conversation,
                 display_name: "Feed sync",
                 requires_identity: true,
                 surface: RegisteredSurface::None,
+                nudge_scope: 0,
             },
             Self::ConvRecordCreate => OpRegistration {
                 family: OpFamily::Conversation,
                 display_name: "Conv bootstrap",
                 requires_identity: true,
                 surface: RegisteredSurface::None,
+                nudge_scope: 0,
             },
             Self::ConvInviteSignal => OpRegistration {
                 family: OpFamily::Conversation,
                 display_name: "Invite signal",
                 requires_identity: true,
                 surface: RegisteredSurface::None,
+                nudge_scope: 0,
             },
         }
     }

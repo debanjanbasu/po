@@ -82,7 +82,14 @@ pub mod sync_status {
     pub static PENDING_OPS_REVISION: GlobalSignal<u64> = Signal::global(|| 0);
 
     pub async fn refresh_sync_status() {
-        let (pending, dead) = pending_ops::queue_counts().await;
+        // Steady state: O(1) atomic index mirrors, no queue scan. The first
+        // refresh before any queue load pays the one-time index build via
+        // `queue_counts` so the published counts are never stale zeroes.
+        let (pending, dead) = if pending_ops::is_loaded() {
+            pending_ops::counts_cached()
+        } else {
+            pending_ops::queue_counts().await
+        };
         set_if_changed(&SYNC_STATUS, SyncPhase::from_counts(pending, dead));
         PENDING_OPS_REVISION.with_mut(|r| *r = r.wrapping_add(1));
     }

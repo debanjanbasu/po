@@ -77,24 +77,6 @@ pub fn Spinner(
     }
 }
 
-/// "OR" divider followed by a ghost link (e.g. "Pair from another device").
-#[component]
-pub fn OrDividerLink(
-    href: &'static str,
-    label: &'static str,
-    #[props(default = "")] icon_class: &'static str,
-) -> Element {
-    rsx! {
-        div { class: "divider opacity-60", "OR" }
-        Link { class: "btn btn-ghost w-full btn-sm", to: href,
-            if !icon_class.is_empty() {
-                span { class: "{icon_class} size-4", "aria-hidden": "true" }
-            }
-            "{label}"
-        }
-    }
-}
-
 /// One shared async-action path for every button.
 ///
 /// `disabled` is both the HTML `disabled` state and a call-time guard, so an

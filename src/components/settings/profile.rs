@@ -4,10 +4,13 @@
 use crate::{
     components::{
         settings::shell::{SettingsCard, SettingsHeader, SettingsPage},
-        shared::{apply_form_input, use_form_field_manual},
+        shared::{
+            FeedbackKind, FormFeedback, apply_form_input, use_form_field_manual,
+            use_transient_message,
+        },
     },
+    config::ui::SUCCESS_TOAST_MS,
     helpers::spawn,
-    router::Route,
     session::{epoch::SessionGuard, phase::SESSION},
     storage::background_errors::report_nonfatal,
     user::{
@@ -26,7 +29,6 @@ pub fn Profile() -> Element {
         Saving,
         Failed(String),
     }
-    let nav = use_navigator();
     let username_memo = use_memo(|| {
         SESSION
             .read()
@@ -39,18 +41,20 @@ pub fn Profile() -> Element {
             .authenticated_user()
             .map(user::User::dob_yyyymmdd)
     });
-    let (Some(username), Some(dob_yyyymmdd)) = (username_memo(), current_dob()) else {
-        return rsx! { "No user found" };
-    };
-    let initial_input = yyyymmdd_to_input(dob_yyyymmdd);
+    // All hooks instantiate unconditionally; the signed-out branch below
+    // only chooses the rendered output, never hook order.
+    let initial_input = current_dob().map_or_default(yyyymmdd_to_input);
     let mut dob = use_form_field_manual(&initial_input, true, |v: &str| {
         input_to_yyyymmdd(v).map_or(Some("Date of birth is required"), validate_dob)
     });
-    let mut confirmed = use_signal(|| dob_yyyymmdd != 0);
+    let mut confirmed = use_signal(|| current_dob().is_some_and(|d| d != 0));
     let mut save_phase = use_signal(|| SavePhase::Idle);
     let mut dob_conflict = use_signal(|| false);
-
-    let mut observed_dob = use_signal(|| Some(dob_yyyymmdd));
+    let (saved_message, mut saved_set) = use_transient_message(SUCCESS_TOAST_MS);
+    let mut observed_dob = use_signal(|| current_dob());
+    let Some(username) = username_memo() else {
+        return rsx! { "No user found" };
+    };
     use_effect(move || {
         let latest_dob = current_dob();
         let latest_input = dob.value.read().clone();
@@ -151,7 +155,7 @@ pub fn Profile() -> Element {
                                                     }
                                                     // user::update_dob already mutates SESSION via mutate_user
                                                     save_phase.set(SavePhase::Idle);
-                                                    nav.replace(Route::Account);
+                                                    saved_set.set("Date of birth saved.");
                                                 }
                                                 Err(e) => {
                                                     if !guard.is_current() {
@@ -174,6 +178,13 @@ pub fn Profile() -> Element {
                             p { class: "validator-hint", "Please confirm" }
                             if let SavePhase::Failed(err) = save_phase() {
                                 p { class: "text-error mt-1", "{err}" }
+                            }
+                            if let Some(msg) = saved_message() {
+                                FormFeedback {
+                                    kind: FeedbackKind::Success,
+                                    message: msg,
+                                    compact: true,
+                                }
                             }
                         }
                     }

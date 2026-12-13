@@ -42,7 +42,7 @@ mod android_impl {
     }
 
     pub fn new_plugin() -> Result<QRScannerPlugin, String> {
-        load_activity_plugin("com.debanjanbasu.po.QRScannerPlugin", "QRScannerPlugin")
+        load_activity_plugin(crate::config::app::QR_SCANNER_JNI_CLASS, "QRScannerPlugin")
             .map(QRScannerPlugin::from_global_ref)
     }
 }

@@ -19,7 +19,7 @@ use crate::{
     veilid::core::parse_record_key,
 };
 
-use super::{HydrationScope, hydrate_conversation};
+use super::{HydrationScope, hydrate_conversation, mark_archive_pending};
 
 /// Returned by [`hydrate_all_conversations`] in place of an empty list when
 /// the `ConversationIndex` itself could not be read: the caller must treat
@@ -31,12 +31,13 @@ use super::{HydrationScope, hydrate_conversation};
 pub const HYDRATION_LOAD_FAILED_KEY: &str = "\0hydration-load-failed";
 
 /// Returns the conversation keys that failed to hydrate during a bulk run.
-/// Hydrates ALL conversations from the `ConversationIndex` — pulls every
-/// conversation's key ring, manifest, roster, and message history from DHT.
+/// Hydrates ALL conversations' heads from the `ConversationIndex` — key ring,
+/// manifest, roster, and head-page history only (F3: O(heads), not O(history)).
+/// Archive history stays pending per conversation and loads on window growth.
+/// Heads-complete counts as complete for the pairing beacon.
 ///
-/// Called during new-device pairing to ensure all data is cached locally
-/// before the old device potentially goes offline. Individual conversation
-/// failures are logged and skipped (non-fatal).
+/// Called during new-device pairing. Individual conversation failures are
+/// logged and skipped (non-fatal).
 ///
 /// `on_start` is called once with the total conversation count before work starts.
 /// `on_progress` is called after each conversation completes (success or failure)
@@ -105,7 +106,7 @@ pub async fn hydrate_all_conversations(
                 &task_ctx,
                 &manifest_key,
                 &conversation_record_key,
-                HydrationScope::Full,
+                HydrationScope::HeadsOnly,
                 guard,
             )
             .await
@@ -115,6 +116,7 @@ pub async fn hydrate_all_conversations(
                 );
                 return (conversation_record_key, false);
             }
+            mark_archive_pending(&conversation_record_key);
             (conversation_record_key, true)
         });
     }

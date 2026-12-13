@@ -47,33 +47,27 @@ static E2E_SEAMS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 /// permission, so consumers can stay quiet instead of claiming a denial. The
 /// answer matters because a denial is otherwise silent: Veilid keeps attempting
 /// peer discovery on the LAN against a permission the app does not hold.
-#[cfg(target_os = "android")]
-static LOCAL_NETWORK_GRANTED: Mutex<Option<bool>> = Mutex::new(None);
+///
+/// A `GlobalSignal` (not a plain mutex) so the pairing banner re-renders the
+/// moment the user returns from system settings with a new answer.
+static LOCAL_NETWORK_GRANTED: dioxus::prelude::GlobalSignal<Option<bool>> =
+    dioxus::prelude::Signal::global(|| None);
 
 /// Reads the local-network permission state reported by `MainActivity`.
 ///
-/// `None` means "not answered yet", which is also every non-Android target: the
-/// equivalent prompt there is TCC, which exposes no read API.
-#[cfg(target_os = "android")]
+/// Reading the returned signal subscribes the caller: `None` means "not
+/// answered yet", which is also every non-Android target (the equivalent
+/// prompt there is TCC, which exposes no read API).
 #[must_use]
-pub fn local_network_granted() -> Option<bool> {
-    *recover_poison(LOCAL_NETWORK_GRANTED.lock())
-}
-
-/// Reads the local-network permission state reported by `MainActivity`.
-///
-/// Always `None` where there is no such permission to answer.
-#[cfg(not(target_os = "android"))]
-#[must_use]
-pub const fn local_network_granted() -> Option<bool> {
-    None
+pub fn local_network_granted() -> &'static dioxus::prelude::GlobalSignal<Option<bool>> {
+    &LOCAL_NETWORK_GRANTED
 }
 
 /// Records the local-network permission state `MainActivity` reports.
 #[cfg(target_os = "android")]
 fn set_local_network_granted(granted: bool) {
     let previous = {
-        let mut state = recover_poison(LOCAL_NETWORK_GRANTED.lock());
+        let mut state = LOCAL_NETWORK_GRANTED.write();
         let previous = *state;
         *state = Some(granted);
         previous

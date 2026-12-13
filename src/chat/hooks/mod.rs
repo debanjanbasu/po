@@ -17,7 +17,10 @@ use crate::{
         current_snapshot,
         feed::FeedMessage,
         manager::{clear_open_conversation, ensure_watched_if_new, set_open_conversation},
-        record::sweep_rearmed_conversation,
+        record::{
+            apply_dynamic_watch_scope, archive_backfill_pending, backfill_archives_from_heads,
+            sweep_rearmed_conversation, take_archive_pending,
+        },
         signal::{self, PeerSignal, SignalPayload, signal_all_peers},
         storage,
     },
@@ -48,6 +51,13 @@ pub struct ChatStore {
     pub retry_load: Callback<()>,
     pub send_message: Callback<String>,
     pub send_typing: Callback<()>,
+    /// Sends the `typing=false` signal now (composer blur/route-exit), instead
+    /// of waiting for the drop hook or the typing expiry.
+    pub stop_typing: Callback<()>,
+    /// Window-growth trigger (F5): when the view scrolls to the top of its
+    /// window, this consumes the archive-pending mark and backfills history.
+    pub load_older: Callback<()>,
+    pub has_older: Memo<bool>,
 }
 
 pub(super) fn key_is_current(
@@ -78,6 +88,7 @@ struct LocalSnapshot {
     key: String,
     conversation: Result<Arc<storage::LocalConversation>, String>,
     messages: Arc<Vec<FeedMessage>>,
+    has_older: bool,
 }
 
 impl AccountScoped for LocalSnapshot {
@@ -89,6 +100,7 @@ impl AccountScoped for LocalSnapshot {
 fn use_local_snapshot(
     key_memo: Memo<String>,
     identity_memo: Memo<Option<UserCtx>>,
+    older_pages: Signal<usize>,
 ) -> Resource<Option<LocalSnapshot>> {
     let meta_version = use_memo(move || {
         conversation_meta()
@@ -99,25 +111,31 @@ fn use_local_snapshot(
 
     use_resource(move || {
         meta_version();
+        let limit = config::chat::WINDOW_MESSAGES
+            .saturating_mul(older_pages())
+            .min(config::chat::MAX_LOCAL_MESSAGES);
         let key = key_memo();
         let identity = identity_memo();
         async move {
             let identity = identity?;
-            let (conversation, messages) = match storage::load_for_account(
+            let (conversation, messages, has_older) = match storage::load_window(
                 &identity.account_id,
                 &key,
+                None,
+                limit,
             )
             .await
             {
-                Ok(conv) => {
-                    let messages = Arc::clone(&conv.messages);
-                    (Ok(conv), messages)
+                Ok(window) => {
+                    let messages = Arc::clone(&window.messages);
+                    (Ok(window.conversation), messages, window.has_more)
                 }
                 Err(e) => {
                     report_nonfatal("chat.hooks", "Failed to load saved conversation", e);
                     (
                         Err("Saved messages could not be loaded. Please try again.".to_string()),
                         Arc::new(Vec::new()),
+                        false,
                     )
                 }
             };
@@ -126,6 +144,7 @@ fn use_local_snapshot(
                 key,
                 conversation,
                 messages,
+                has_older,
             })
         }
     })
@@ -266,6 +285,9 @@ fn use_watch_lifecycle(key_memo: Memo<String>, identity_memo: Memo<Option<UserCt
         {
             conversation::clear_meta_entry(&key);
             clear_open_conversation(&key);
+            // F4: leaving the conversation view evicts watches outside the
+            // dynamic scope {open} ∪ {unread>0} ∪ {top-K recent}.
+            session::spawn_session_detached(apply_dynamic_watch_scope());
         }
     });
 }
@@ -277,6 +299,7 @@ struct SnapshotProjections {
     messages: Memo<Arc<Vec<FeedMessage>>>,
     peer_keys: Memo<Vec<String>>,
     local_error: Memo<Option<String>>,
+    has_older: Memo<bool>,
 }
 
 fn use_snapshot_projections(
@@ -326,11 +349,64 @@ fn use_snapshot_projections(
         .and_then(|snapshot| snapshot.conversation.as_ref().err())
         .cloned()
     });
+    let has_older = use_memo(move || {
+        current_snapshot(
+            snapshot.read().as_ref().and_then(Option::as_ref),
+            account_id_memo().as_ref(),
+        )
+        .filter(|snapshot| snapshot.key == key_memo())
+        .is_some_and(|snapshot| snapshot.has_older || archive_backfill_pending(&key_memo()))
+    });
     SnapshotProjections {
         messages,
         peer_keys,
         local_error,
+        has_older,
     }
+}
+
+fn use_typing_callbacks(
+    key_memo: Memo<String>,
+    identity_memo: Memo<Option<UserCtx>>,
+    peer_keys: Memo<Vec<String>>,
+    mut older_pages: Signal<usize>,
+) -> (Callback<()>, Callback<()>, Callback<()>) {
+    let send_typing = Callback::new(move |()| {
+        let (ck, cached_peers) = (key_memo(), peer_keys.peek().clone());
+        session::spawn_session_scoped(async move {
+            send_typing_signal(&ck, &cached_peers, true);
+        });
+    });
+    let stop_typing = Callback::new(move |()| {
+        let (ck, cached_peers) = (key_memo(), peer_keys.peek().clone());
+        session::spawn_session_scoped(async move {
+            send_typing_signal(&ck, &cached_peers, false);
+        });
+    });
+    let load_older = Callback::new(move |()| {
+        let next = (*older_pages.peek()).saturating_add(1);
+        older_pages.set(next);
+        let ck = key_memo();
+        let identity = identity_memo();
+        session::spawn_session_scoped(async move {
+            let Some(ctx) = identity else {
+                return;
+            };
+            if take_archive_pending(&ck) {
+                let guard = session::SessionGuard::capture();
+                if let Err(error) = backfill_archives_from_heads(&ctx, &ck, guard).await {
+                    report_nonfatal(
+                        "chat.hooks",
+                        "Archive backfill on window growth failed",
+                        error,
+                    );
+                } else {
+                    conversation::touch_last_feed_update(&ck);
+                }
+            }
+        });
+    });
+    (send_typing, stop_typing, load_older)
 }
 
 pub fn use_chat_store(conversation_key: String, on_message_saved: Callback<Arc<str>>) -> ChatStore {
@@ -347,6 +423,7 @@ pub fn use_chat_store(conversation_key: String, on_message_saved: Callback<Arc<s
     let mut send_error = use_signal(|| None::<String>);
     let mut load_state = use_signal(ConversationLoadState::default);
     let mut is_sending = use_signal(|| false);
+    let mut older_pages = use_signal(|| 1usize);
 
     use_effect(move || {
         let key = key_memo();
@@ -359,9 +436,10 @@ pub fn use_chat_store(conversation_key: String, on_message_saved: Callback<Arc<s
         send_error.set(None);
         is_sending.set(false);
         load_state.set(ConversationLoadState::default());
+        older_pages.set(1);
     });
 
-    let mut snapshot = use_local_snapshot(key_memo, identity_memo);
+    let mut snapshot = use_local_snapshot(key_memo, identity_memo, older_pages);
     let mut recovery = use_resource(move || {
         cold_open::recover_conversation(key_memo, identity_memo, current_key, load_state)
     });
@@ -369,6 +447,7 @@ pub fn use_chat_store(conversation_key: String, on_message_saved: Callback<Arc<s
         messages,
         peer_keys,
         local_error,
+        has_older,
     } = use_snapshot_projections(snapshot, key_memo, identity_memo, account_id_memo);
     let local_loading = use_memo(move || *snapshot.state().read() == UseResourceState::Pending);
     let retry_load = Callback::new(move |()| {
@@ -402,12 +481,8 @@ pub fn use_chat_store(conversation_key: String, on_message_saved: Callback<Arc<s
         }
     });
     let is_typing = use_typing_state(key_memo, identity_memo);
-    let send_typing = Callback::new(move |()| {
-        let (ck, cached_peers) = (key_memo(), peer_keys.peek().clone());
-        session::spawn_session_scoped(async move {
-            send_typing_signal(&ck, &cached_peers, true);
-        });
-    });
+    let (send_typing, stop_typing, load_older) =
+        use_typing_callbacks(key_memo, identity_memo, peer_keys, older_pages);
     ChatStore {
         messages,
         is_typing,
@@ -419,5 +494,8 @@ pub fn use_chat_store(conversation_key: String, on_message_saved: Callback<Arc<s
         retry_load,
         send_message,
         send_typing,
+        stop_typing,
+        load_older,
+        has_older,
     }
 }

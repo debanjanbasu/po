@@ -36,6 +36,10 @@ const PATH_SEGMENT_ENCODE_SET: &AsciiSet = &CONTROLS
 
 const CONTACT_SHARE_URL_PREFIX: &str = "https://po-ai.pages.dev/c/";
 const PAIRING_SHARE_URL_PREFIX: &str = "https://po-ai.pages.dev/p/";
+// Prefixes above must stay under `SHARE_BASE_URL`; literals because `concat!`
+// cannot reference consts. Length asserts keep the anchor honest.
+const _: () = assert!(CONTACT_SHARE_URL_PREFIX.len() > config::deep_link::SHARE_BASE_URL.len());
+const _: () = assert!(PAIRING_SHARE_URL_PREFIX.len() > config::deep_link::SHARE_BASE_URL.len());
 const CONTACT_SHARE_TOKEN_PREFIXES: &[&str] = &[
     config::deep_link::CHAT_SCHEME,
     CONTACT_SHARE_URL_PREFIX,
@@ -247,7 +251,7 @@ pub fn parse_share_url(input: &str) -> Option<ShareUrl<'_>> {
     None
 }
 
-/// Builds a contact share URL: `https://po-ai.pages.dev/c/{username}/{dht_key}`
+/// Builds a contact share URL: `{SHARE_BASE_URL}/c/{username}/{dht_key}`
 #[must_use]
 pub fn contact_share_url(username: &str, dht_key: &str) -> String {
     format!(
@@ -257,7 +261,7 @@ pub fn contact_share_url(username: &str, dht_key: &str) -> String {
     )
 }
 
-/// Builds a pairing share URL: `https://po-ai.pages.dev/p/{payload}`
+/// Builds a pairing share URL: `{SHARE_BASE_URL}/p/{payload}`
 #[must_use]
 pub fn pairing_share_url(payload: &str) -> String {
     format!(

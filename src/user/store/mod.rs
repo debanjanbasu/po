@@ -2,7 +2,7 @@
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
-    str,
+    str::{self, FromStr},
 };
 
 use anyhow::{Result, anyhow, bail, ensure};
@@ -12,6 +12,7 @@ use veilid_core::{BareSharedSecret, CryptoKind, SharedSecret, VALID_CRYPTO_KINDS
 
 use crate::{
     config::{self, storage::DEVICE_TABLE},
+    global_state::Theme,
     helpers::{
         async_utils::now_epoch_secs,
         encryption::{decrypt_with_nonce, encrypt_with_nonce, get_cached_crypto_system},
@@ -40,7 +41,7 @@ pub(super) const PAIRING_ATTEMPTS_PREFIX: &[u8] = b"pairing_attempts:";
 pub(super) const PASSWORD_ATTEMPTS_PREFIX: &[u8] = b"password_attempts:";
 
 fn is_supported_theme(theme: &str) -> bool {
-    matches!(theme, "system" | "light" | "dark")
+    Theme::from_str(theme).is_ok()
 }
 
 pub(super) async fn users_table() -> Result<Table> {

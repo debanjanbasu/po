@@ -1,14 +1,13 @@
 //! Activity-overlay timeline rows for pending and dead-lettered sync ops, with
 //! per-row retry actions.
 
-use std::{borrow::Cow, future::Future};
+use std::borrow::Cow;
 
-use anyhow::Result;
 use dioxus::prelude::*;
 
 use crate::{
     components::shared::format_relative_time_at,
-    helpers::async_utils::now_epoch_millis,
+    helpers::{async_utils::now_epoch_millis, spawn},
     models::pending_operation::OpType,
     storage::background_errors::{push_background_error, report_nonfatal},
     sync::pending_ops,
@@ -47,7 +46,9 @@ pub fn DeadLetterTimelineRow(
     created_at: i64,
     last_error: String,
     now_ms: u64,
+    on_dismiss_request: EventHandler<u64>,
 ) -> Element {
+    let mut busy = use_signal(|| false);
     let created_at_label =
         format_relative_time_at(now_ms, u64::try_from(created_at).unwrap_or_default());
     rsx! {
@@ -74,24 +75,33 @@ pub fn DeadLetterTimelineRow(
                     div { class: "flex gap-1 ml-2 shrink-0",
                         button {
                             class: "btn btn-sm btn-secondary",
+                            disabled: busy(),
                             onclick: move |_| {
-                                run_dlq_action(
-                                    pending_ops::retry_from_dead_letter(id),
-                                    "Failed to retry dead-letter operation",
-                                    "Failed to retry operation. See logs for details.",
-                                );
+                                if *busy.peek() {
+                                    return;
+                                }
+                                busy.set(true);
+                                spawn(async move {
+                                    if let Err(e) = pending_ops::retry_from_dead_letter(id).await {
+                                        report_nonfatal(
+                                            "components.activity_timeline_row",
+                                            "Failed to retry dead-letter operation",
+                                            &e,
+                                        );
+                                        push_background_error(
+                                            "sync.dead_letter",
+                                            "Failed to retry operation. See logs for details.",
+                                        );
+                                    }
+                                    busy.set(false);
+                                });
                             },
-                            "Retry"
+                            if busy() { "Retrying…" } else { "Retry" }
                         }
                         button {
                             class: "btn btn-sm btn-ghost",
-                            onclick: move |_| {
-                                run_dlq_action(
-                                    pending_ops::dismiss_from_dead_letter(id),
-                                    "Failed to dismiss dead-letter operation",
-                                    "Failed to dismiss operation. See logs for details.",
-                                );
-                            },
+                            disabled: busy(),
+                            onclick: move |_| on_dismiss_request.call(id),
                             "Dismiss"
                         }
                     }
@@ -100,21 +110,6 @@ pub fn DeadLetterTimelineRow(
             hr {}
         }
     }
-}
-
-/// Runs a dead-letter action in the background, reporting a failure to the log
-/// and to the user-facing error banner.
-fn run_dlq_action(
-    task: impl Future<Output = Result<()>> + 'static,
-    context: &'static str,
-    user_message: &'static str,
-) {
-    spawn(async move {
-        if let Err(e) = task.await {
-            report_nonfatal("components.activity_timeline_row", context, &e);
-            push_background_error("sync.dead_letter", user_message);
-        }
-    });
 }
 
 fn format_scheduled(scheduled_at: u64) -> Cow<'static, str> {

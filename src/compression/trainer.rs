@@ -23,7 +23,7 @@ use crate::{
     },
     models::pending_operation::OpType,
     nonfatal,
-    session::epoch::{SessionGuard, current_epoch, spawn_session_scoped},
+    session::epoch::{SessionGuard, current_epoch, spawn_session_detached, spawn_session_scoped},
     storage::{
         background_errors::report_nonfatal,
         training_status::{set_training_idle, set_training_in_progress},
@@ -45,7 +45,33 @@ static BASE_SAMPLE_LINES: LazyLock<Vec<&'static [u8]>> = LazyLock::new(|| {
 });
 
 /// Notification signal — set by [`sample_collector`] when new samples are persisted.
-pub static TRAIN_NOTIFY: Notify = Notify::const_new();
+///
+/// The first notify of a session also spawns the trainer task (lazy
+/// start on the first sample flush at the 100-sample threshold, instead
+/// of spawning at every authentication); later notifies are pure wakes,
+/// and `spawn_trainer`'s per-epoch dedup makes the ensure a no-op.
+pub struct TrainNotify {
+    inner: Notify,
+}
+
+impl TrainNotify {
+    const fn new() -> Self {
+        Self {
+            inner: Notify::const_new(),
+        }
+    }
+
+    pub fn notify_one(&self) {
+        spawn_trainer();
+        self.inner.notify_one();
+    }
+
+    pub async fn notified(&self) {
+        self.inner.notified().await;
+    }
+}
+
+pub static TRAIN_NOTIFY: TrainNotify = TrainNotify::new();
 static TRAINER_EPOCH_STARTED: AtomicU64 = AtomicU64::new(u64::MAX);
 
 /// Shortest re-arm when a wake cannot train yet. Bounds the sub-second slack of
@@ -71,13 +97,18 @@ impl Drop for TrainingStatusGuard {
     }
 }
 
-/// Spawn the background training task.
+/// Ensure the background training task is running for this session.
+///
+/// Idempotent per epoch. No longer called from the shell at every
+/// authentication — the first [`TRAIN_NOTIFY`] notify (first sample
+/// flush) starts it. Detached (root scope): the lazy trigger can fire
+/// from any task scope, and the loop captures no component values.
 pub fn spawn_trainer() {
     let epoch = current_epoch();
     if TRAINER_EPOCH_STARTED.swap(epoch, Ordering::SeqCst) == epoch {
         return;
     }
-    spawn_session_scoped(async move {
+    spawn_session_detached(async move {
         // `None` = nothing pending, so there is no timer to arm: the loop parks
         // on `TRAIN_NOTIFY` (a flush stores a permit even while this task is
         // training, so no wake is lost). Any wake re-runs `maybe_train`, which

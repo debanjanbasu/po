@@ -3,6 +3,7 @@
 //! wholesale across devices as identity DHT subkey 2.
 
 use crate::{
+    global_state::Theme,
     helpers::capnp::{capnp_u32, pack, unpack},
     models::{generated::app_state_capnp, pending_operation::OpType},
     router::nav_item::{NavItemData, NavItemId},
@@ -45,10 +46,10 @@ impl AppState {
             .nav_order
             .iter()
             .filter_map(|label| NavItemId::from_str(label).ok())
-            .filter_map(|id| canonical_items.iter().find(|c| c.id == id).copied())
+            .filter_map(|id| canonical_items.iter().find(|c| c.id == id).cloned())
             .filter(|item| seen.insert(item.id))
             .collect();
-        for &canonical in canonical_items {
+        for canonical in canonical_items.iter().cloned() {
             if !seen.contains(&canonical.id) {
                 if let Some(acc_pos) = reconciled.iter().position(|i| i.id == NavItemId::Account) {
                     reconciled.insert(acc_pos, canonical);
@@ -84,8 +85,8 @@ fn unpack_app_state(bytes: &[u8]) -> Result<(AppState, u32)> {
             .collect::<Result<_>>()?;
         let last_active_route = root.last_active_route().get().as_str()?.to_owned();
         let theme = match root.theme().get().as_str() {
-            Ok(s) if !s.is_empty() => s.to_owned(),
-            _ => "system".to_owned(),
+            Ok(s) if !s.is_empty() => Theme::from_str(s).unwrap_or_default().as_str().to_owned(),
+            _ => Theme::default().as_str().to_owned(),
         };
         Ok((
             AppState {

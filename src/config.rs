@@ -7,7 +7,22 @@
 
 pub mod app {
     /// Reverse-DNS application identifier (`Dioxus.toml` mirrors this).
+    pub const APP_NAME: &str = "po";
+    /// Organisation component of [`APP_ID`] (Veilid app-org argument).
+    pub const APP_ORG: &str = "debanjanbasu";
+    /// Namespace component of [`APP_ID`] (Veilid app-namespace argument).
+    pub const APP_NAMESPACE: &str = "com";
+    /// `com.debanjanbasu.po` — derived so rebrand = 3 consts above.
     pub const APP_ID: &str = "com.debanjanbasu.po";
+    /// Android JNI class (must match Kotlin `package` decls).
+    #[allow(dead_code)] // used only on Android JNI paths
+    pub const BIOMETRIC_JNI_CLASS: &str = "com.debanjanbasu.po.BiometricPlugin";
+    /// Android JNI class (must match Kotlin `package` decls).
+    #[allow(dead_code)]
+    pub const QR_SCANNER_JNI_CLASS: &str = "com.debanjanbasu.po.QRScannerPlugin";
+    /// Android JNI class (must match Kotlin `package` decls).
+    #[allow(dead_code)]
+    pub const SHARE_JNI_CLASS: &str = "com.debanjanbasu.po.SharePlugin";
 }
 
 // ── Time helpers ─────────────────────────────────────────────────────
@@ -52,6 +67,29 @@ pub mod crypto {
     pub const CRYPTO_KIND_LEN: usize = size_of::<CryptoKind>();
     /// Veilid `RecordKey` wire size: kind(4) + key(32).
     pub const RECORD_KEY_WIRE_LEN: usize = CRYPTO_KIND_LEN + KEY_LEN;
+    /// Account-ID length (128-bit, hex-encoded as 32 chars).
+    pub const ACCOUNT_ID_LEN: usize = 16;
+    /// Account ID bytes (16).
+    pub type AccountId = [u8; ACCOUNT_ID_LEN];
+    /// AEAD nonce length.
+    pub const NONCE_LEN: usize = 24;
+
+    /// Domain-separation strings (wire-frozen values — rename/re-version
+    /// only together; changing a value strands existing records/payloads).
+    pub mod domain {
+        /// DHT-secret derivation domain key.
+        pub const DHT_SECRET_DOMAIN_KEY: &[u8] = b"po:dht-secret:v1:domain-key:0123456789abcdef";
+        /// Prefix mixed into DHT-secret material.
+        pub const DHT_SECRET_MATERIAL_PREFIX: &[u8] = b"po:dht-secret:v1\0";
+        /// Scoped-keypair derivation domain.
+        pub const SCOPED_KEYPAIR_DOMAIN: &[u8] = b"po.scoped-keypair.v1";
+        /// Pairing payload key domain key.
+        pub const PAIRING_DOMAIN_KEY: &[u8] = b"po:pair:v1:domain-key:0123456789abcdef";
+        /// Prefix mixed into pairing key material.
+        pub const PAIRING_KEY_MATERIAL_PREFIX: &[u8] = b"po:pair:v1:";
+        /// Prefix mixed into pairing-beacon ID material.
+        pub const PAIRING_BEACON_PREFIX: &[u8] = b"po:pair:beacon:v1:";
+    }
 }
 
 // ── Pairing ──────────────────────────────────────────────────────────
@@ -59,13 +97,15 @@ pub mod crypto {
 pub mod pairing {
     use std::time::Duration;
 
+    use super::crypto::{ACCOUNT_ID_LEN, KEY_LEN, NONCE_LEN};
+
     /// How long a pairing payload stays valid (5 minutes).
     pub const TTL_SECS: u64 = 300;
     /// Maximum base64-encoded payload size accepted.
     pub const MAX_BASE64_PAYLOAD_LEN: usize = 1024;
     /// Minimum decoded pairing payload length: account-ID header(16) +
     /// nonce(24) + body(158) + AEAD tag(16).
-    pub const MIN_PAYLOAD_LEN: usize = 16 + 24 + 158 + 16;
+    pub const MIN_PAYLOAD_LEN: usize = ACCOUNT_ID_LEN + NONCE_LEN + 158 + 16;
     /// Body layout (inside the AEAD): version(1) + expires(8) + kind(4) +
     /// dht(32) + enc-flag(1) + enc-key(32) + pub(32) + sec(32). The DHT
     /// record's embedded encryption key must travel with the opaque key:
@@ -74,9 +114,39 @@ pub mod pairing {
     /// Inner plaintext: version(1) + expiry(8) + kind(4) + record key(32+1) +
     /// keypair(32+32) + account ID(32). The version byte names the frame
     /// layout; this build accepts only the initial version.
-    pub const PAIRING_PLAINTEXT_LEN: usize = 1 + 8 + 4 + 32 + 1 + 32 + 32 + 32;
+    pub const PAIRING_PLAINTEXT_LEN: usize = 1 + 8 + 4 + KEY_LEN + 1 + KEY_LEN + KEY_LEN + KEY_LEN;
     /// Body length after stripping the version byte.
     pub const PAIRING_PAYLOAD_LEN: usize = PAIRING_PLAINTEXT_LEN - 1;
+    // Wire-frozen body offsets (version byte stripped), derived from field
+    // lengths above — values must never change (layout below).
+    /// `expires_at` offset (8 bytes LE).
+    pub const OFF_EXPIRES: usize = 0;
+    /// `CryptoKind` offset (4 bytes).
+    pub const OFF_KIND: usize = OFF_EXPIRES + 8;
+    /// DHT record-key offset ([`super::crypto::KEY_LEN`] bytes).
+    pub const OFF_DHT_KEY: usize = OFF_KIND + 4;
+    /// Encryption-key-present flag offset.
+    pub const OFF_ENC_FLAG: usize = OFF_DHT_KEY + KEY_LEN;
+    /// Encryption-key offset ([`super::crypto::KEY_LEN`] bytes; valid iff flag=1).
+    pub const OFF_ENC_KEY: usize = OFF_ENC_FLAG + 1;
+    /// Keypair public-key offset.
+    pub const OFF_PUBKEY: usize = OFF_ENC_KEY + KEY_LEN;
+    /// Keypair secret-key offset.
+    pub const OFF_SECRET: usize = OFF_PUBKEY + KEY_LEN;
+    /// Trailing account-ID offset (== [`PAIRING_PAYLOAD_LEN`] - account-ID len).
+    pub const OFF_ACCOUNT_ID: usize = OFF_SECRET + KEY_LEN;
+    // Wire-frozen beacon offsets: version(1)+pairing_id(8)+milestone(1)+
+    // timestamp(8)+label_len(1)+label.
+    /// Pairing-ID offset in beacon.
+    pub const BEACON_OFF_PAIRING_ID: usize = 1;
+    /// Milestone offset in beacon.
+    pub const BEACON_OFF_MILESTONE: usize = BEACON_OFF_PAIRING_ID + 8;
+    /// Timestamp offset in beacon (8 bytes LE).
+    pub const BEACON_OFF_TIMESTAMP: usize = BEACON_OFF_MILESTONE + 1;
+    /// Label-length offset in beacon.
+    pub const BEACON_OFF_LABEL_LEN: usize = BEACON_OFF_TIMESTAMP + 8;
+    /// Beacon header length (before label bytes).
+    pub const BEACON_HEADER_LEN: usize = BEACON_OFF_LABEL_LEN + 1;
     /// Maximum device-label bytes carried in a pairing beacon.
     pub const BEACON_MAX_LABEL_BYTES: usize = 48;
     /// Clock-skew allowance when filtering stale beacons by timestamp.
@@ -95,7 +165,7 @@ pub mod pairing {
     /// node's DHT fanouts keep failing until its routing table matures, so
     /// pairing retries far longer than the steady-state watcher sync.
     /// Readiness gate (60 s) + this stays within the QR's 5-minute life.
-    pub const IDENTITY_SYNC_TIMEOUT: Duration = Duration::from_secs(180);
+    pub const PAIRING_IDENTITY_SYNC_TIMEOUT: Duration = Duration::from_secs(180);
     /// Wait before each identity read round (ms). Escalating gaps give the
     /// routing table time to mature between fanouts instead of burning every
     /// round on the same immature network view.
@@ -171,6 +241,9 @@ pub mod chat {
     /// scrolling up loads another `WINDOW_MESSAGES` older messages, so the
     /// full history is still reachable.
     pub const WINDOW_MESSAGES: usize = 60;
+    /// Recent conversations (on top of open/unread) armed eagerly at login;
+    /// the rest arm on the deferred full pass (see `chat::record::catchup`).
+    pub const EAGER_WATCH_K: usize = 16;
     /// How many older messages one scroll-up step adds to the window.
     ///
     /// The step is a constant page size, so reaching the top of a long
@@ -316,7 +389,8 @@ pub mod route {
 
 pub mod nudge {
     //! Scope bits carried by the `SyncNudge` peer signal (wire contract —
-    //! only add bits, never reassign).
+    //! APPEND-ONLY: only add new bits at the end, never reassign, renumber
+    //! or reuse a retired bit; peers in the field decode these values.)
 
     /// Identity core subkeys changed (profile / security / app state).
     pub const SCOPE_CORE: u8 = 0x01;
@@ -456,14 +530,23 @@ pub mod dht {
 
     /// Timeout for full identity sync in the steady-state watcher: covers
     /// multiple retry rounds of subkey reads. Pairing uses the much larger
-    /// `config::pairing::IDENTITY_SYNC_TIMEOUT` (180 s) because a
+    /// `config::pairing::PAIRING_IDENTITY_SYNC_TIMEOUT` (180 s) because a
     /// just-attached node's fanouts keep failing until its routing table
     /// matures, while the watcher runs on a warm routing table.
-    pub const IDENTITY_SYNC_TIMEOUT: Duration = Duration::from_secs(60);
+    pub const DHT_IDENTITY_SYNC_TIMEOUT: Duration = Duration::from_secs(60);
 
     /// Wait before each identity read round (ms) for the steady-state
     /// watcher sync: retry quickly, the routing table is already warm.
     pub const WATCHER_ROUND_WAITS_MS: [u64; 3] = [0, 750, 1_500];
+}
+
+// ── Veilid core tunables ─────────────────────────────────────────────
+
+pub mod veilid {
+    /// Max concurrent DHT operations on wasm (memory-bound).
+    pub const MAX_CONCURRENT_WASM: u32 = 64;
+    /// Max concurrent DHT operations on native.
+    pub const MAX_CONCURRENT_NATIVE: u32 = 512;
 }
 
 // ── QR scanner ───────────────────────────────────────────────────────
@@ -498,11 +581,15 @@ pub mod ui {
     pub const SHARE_FEEDBACK_MS: u64 = 2_000;
     /// Share-fallback notice duration (clipboard/text-only fallback note).
     pub const SHARE_NOTICE_MS: u64 = 5_000;
+    /// Biometric availability probe cache TTL (secs).
+    pub const BIOMETRIC_AVAILABILITY_CACHE_SECS: u64 = 30;
 }
 
 // ── Deep links ───────────────────────────────────────────────────────
 
 pub mod deep_link {
+    /// Universal-link base URL (no trailing slash).
+    pub const SHARE_BASE_URL: &str = "https://po-ai.pages.dev";
     /// URL scheme prefix for chat deep links.
     pub const CHAT_SCHEME: &str = "po://chat?";
     /// URL scheme prefix for pairing deep links.

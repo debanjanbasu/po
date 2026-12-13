@@ -41,8 +41,8 @@ use crate::{
 pub type PairingId = [u8; 8];
 
 const BEACON_VERSION: u8 = 1;
-/// `version(1) + pairing_id(8) + milestone(1) + timestamp(8) + label_len(1)`.
-const BEACON_HEADER_LEN: usize = 1 + 8 + 1 + 8 + 1;
+/// Beacon header length single-sourced in `config::pairing`.
+const BEACON_HEADER_LEN: usize = config::pairing::BEACON_HEADER_LEN;
 
 /// Coarse milestones the new device reports, in order. At most one write per
 /// milestone per pairing run.
@@ -103,8 +103,10 @@ impl PairingBeacon {
 /// pairing payload, truncated to 8 bytes.
 pub fn pairing_id_for_payload(base64_payload: &str) -> Result<PairingId> {
     let crypto = crypto_system_sync().context("crypto system not available")?;
-    let mut material = Vec::with_capacity(b"po:pair:beacon:v1:".len() + base64_payload.len());
-    material.extend_from_slice(b"po:pair:beacon:v1:");
+    let mut material = Vec::with_capacity(
+        config::crypto::domain::PAIRING_BEACON_PREFIX.len() + base64_payload.len(),
+    );
+    material.extend_from_slice(config::crypto::domain::PAIRING_BEACON_PREFIX);
     material.extend_from_slice(base64_payload.as_bytes());
     let digest = crypto.generate_hash(&material).value().bytes();
     let mut id = PairingId::default();
@@ -138,11 +140,17 @@ fn decode_beacon(bytes: &[u8]) -> Option<PairingBeacon> {
     if bytes.len() < BEACON_HEADER_LEN || bytes[0] != BEACON_VERSION {
         return None;
     }
-    let mut pairing_id = PairingId::default();
-    pairing_id.copy_from_slice(&bytes[1..9]);
-    let milestone = BeaconMilestone::from_wire(bytes[9])?;
-    let at_epoch_secs = u64::from_le_bytes(bytes[10..18].try_into().ok()?);
-    let label_len = bytes[18] as usize;
+    let mut pairing_id: PairingId = [0; 8];
+    pairing_id.copy_from_slice(
+        &bytes[config::pairing::BEACON_OFF_PAIRING_ID..config::pairing::BEACON_OFF_MILESTONE],
+    );
+    let milestone = BeaconMilestone::from_wire(bytes[config::pairing::BEACON_OFF_MILESTONE])?;
+    let at_epoch_secs = u64::from_le_bytes(
+        bytes[config::pairing::BEACON_OFF_TIMESTAMP..config::pairing::BEACON_OFF_TIMESTAMP + 8]
+            .try_into()
+            .ok()?,
+    );
+    let label_len = bytes[config::pairing::BEACON_OFF_LABEL_LEN] as usize;
     let label_bytes = bytes.get(BEACON_HEADER_LEN..BEACON_HEADER_LEN + label_len)?;
     let device_label = str::from_utf8(label_bytes).ok()?.to_owned();
     Some(PairingBeacon {

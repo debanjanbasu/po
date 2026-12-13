@@ -6,7 +6,7 @@
 //! latch and the post-pairing hydration-burst guard.
 
 pub(in crate::user) mod burst;
-pub(in crate::user) mod child_pull;
+pub mod child_pull;
 mod dispatch;
 mod merge;
 mod resync;

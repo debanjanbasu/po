@@ -10,7 +10,7 @@ pub use {
     auth::{BiometricGate, LoginSignup, Pairing, PinGate, RestoreSplash},
     features::chat::{Chat, ChatConversation},
     features::totp::Totp,
-    features::{Ai, Calendar, Calls},
+    features::{Calendar, Calls},
     overlays::{ActivityBar, ActivityModal, ErrorToast, PostRegister},
     settings::account::Account,
     settings::profile::Profile,

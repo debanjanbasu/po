@@ -6,7 +6,6 @@ use anyhow::{Context, Error, Result, bail};
 use autosurgeon::Hydrate;
 use dioxus::logger::tracing::warn;
 use tokio::try_join;
-use veilid_core::bytes::Bytes;
 use veilid_core::{KeyPair, RecordKey, SharedSecret};
 
 use crate::{
@@ -21,7 +20,7 @@ use crate::{
         storage::{self, LocalConversation},
     },
     config,
-    helpers::{async_utils::retry_once_on_transient, concurrency::map_concurrent, spawn_blocking},
+    helpers::{async_utils::retry_once_on_transient, spawn_blocking},
     session::epoch::{self as session, SessionGuard},
     storage::{
         automerge::{from_automerge, from_automerge_or_rescue},
@@ -86,92 +85,83 @@ async fn load_member_head_state(
     roster: &ConversationRoster,
     manifest_key_str: &str,
 ) -> Result<(Vec<FeedMessage>, Vec<Option<ParticipantFeedMeta>>)> {
-    // Unbounded: every member's head subkeys are fetched at once, so the state
-    // is limited by the slowest member's DHT round trip rather than by a
-    // permit-pool serialising the loads into waves.
-    let results = map_concurrent(0..roster.members.len(), {
-        let key = key.clone();
-        let secret = secret.clone();
-        async move |member_index| {
+    use futures_util::stream::{self, StreamExt};
+
+    // F5: at most 4 member fetches in flight (each holds a page's bytes), and
+    // each member's page is decoded and merged as its slot completes rather
+    // than after every member's bytes have landed. `buffered` yields in
+    // roster order, so a failed member leaves its own `None` slot and can
+    // never shift another member's meta onto the wrong username.
+    const MEMBER_HEAD_BUDGET: usize = 4;
+    let mut stream = stream::iter(0..roster.members.len())
+        .map(|member_index| {
             let key = key.clone();
             let secret = secret.clone();
-            let load = move || {
-                let key = key.clone();
-                let secret = secret.clone();
-                async move {
-                    try_join!(
-                        store::load_structured(
-                            &key,
-                            member_page_subkey(member_index),
-                            &secret,
-                            true
-                        ),
-                        store::load_structured(
-                            &key,
-                            member_feed_subkey(member_index),
-                            &secret,
-                            true
-                        ),
-                    )
-                }
-            };
-            (
-                member_index,
-                retry_once_on_transient(store::is_transient_network_error, load).await,
-            )
-        }
-    })
-    .await;
-    // Slot-indexed, not order-indexed: a member whose read failed leaves `None`
-    // in its own slot, so it can never shift another member's page onto the
-    // wrong username or feed-meta slot.
-    let mut loaded: Vec<Option<(Option<Bytes>, Option<Bytes>)>> = vec![None; roster.members.len()];
-    for (member_index, result) in results {
-        match result {
-            Ok(docs) => {
-                if let Some(slot) = loaded.get_mut(member_index) {
-                    *slot = Some(docs);
+            let member = roster.members[member_index].clone();
+            let manifest_key_str = manifest_key_str.to_owned();
+            async move {
+                let load_key = key.clone();
+                let load_secret = secret.clone();
+                let load = move || {
+                    let key = load_key.clone();
+                    let secret = load_secret.clone();
+                    async move {
+                        try_join!(
+                            store::load_structured(
+                                &key,
+                                member_page_subkey(member_index),
+                                &secret,
+                                true
+                            ),
+                            store::load_structured(
+                                &key,
+                                member_feed_subkey(member_index),
+                                &secret,
+                                true
+                            ),
+                        )
+                    }
+                };
+                match retry_once_on_transient(store::is_transient_network_error, load).await {
+                    Err(error) => {
+                        report_nonfatal(
+                            "chat.record",
+                            "Failed to load a member's head subkeys",
+                            format!("{manifest_key_str}:{member_index}: {error}"),
+                        );
+                        Ok((Vec::new(), None))
+                    }
+                    Ok((page, feed_meta_raw)) => {
+                        spawn_blocking(move || {
+                            let feed_meta: Option<ParticipantFeedMeta> = decode_automerge(
+                                feed_meta_raw.as_deref(),
+                                "chat.record",
+                                "Corrupt participant feed meta (skipped)",
+                                &format!("{manifest_key_str}:{member_index}"),
+                            );
+                            let mut member_messages = Vec::new();
+                            if member.status == MemberStatus::Active
+                                && let Some(raw) = page.as_deref()
+                            {
+                                member_messages = decode_page_messages(raw)?;
+                                normalize_remote_messages(&mut member_messages, &member.username);
+                            }
+                            Ok::<_, Error>((member_messages, feed_meta))
+                        })
+                        .await?
+                    }
                 }
             }
-            Err(error) => report_nonfatal(
-                "chat.record",
-                "Failed to load a member's head subkeys",
-                format!("{manifest_key_str}:{member_index}: {error}"),
-            ),
-        }
+        })
+        .buffered(MEMBER_HEAD_BUDGET);
+    let mut messages = Vec::new();
+    let mut feed_metas = Vec::with_capacity(roster.members.len());
+    while let Some(result) = stream.next().await {
+        let (member_messages, feed_meta) = result?;
+        messages.extend(member_messages);
+        feed_metas.push(feed_meta);
     }
-
-    let members = roster.members.clone();
-    let manifest_key_str = manifest_key_str.to_owned();
-    spawn_blocking(move || {
-        let mut messages = Vec::new();
-        let mut feed_metas = Vec::with_capacity(members.len());
-        for (member_index, (member, docs)) in members.iter().zip(loaded).enumerate() {
-            // One member's head unreadable: skip it rather than failing the
-            // whole conversation (the watcher path skips the same way); the
-            // next watch, sweep or reopen retries it.
-            let Some((page, feed_meta_raw)) = docs else {
-                feed_metas.push(None);
-                continue;
-            };
-            let feed_meta = decode_automerge(
-                feed_meta_raw.as_deref(),
-                "chat.record",
-                "Corrupt participant feed meta (skipped)",
-                &format!("{manifest_key_str}:{member_index}"),
-            );
-            if member.status == MemberStatus::Active
-                && let Some(raw) = page.as_deref()
-            {
-                let mut member_messages = decode_page_messages(raw)?;
-                normalize_remote_messages(&mut member_messages, &member.username);
-                messages.extend(member_messages);
-            }
-            feed_metas.push(feed_meta);
-        }
-        Ok((messages, feed_metas))
-    })
-    .await?
+    Ok((messages, feed_metas))
 }
 
 async fn load_conversation_head_state(

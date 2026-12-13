@@ -1,8 +1,11 @@
 //! Veilid update callback and nonblocking ingress workers.
 
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
 };
 
 use dioxus::{
@@ -12,12 +15,13 @@ use dioxus::{
 use tokio::{
     select,
     sync::{
-        mpsc,
+        Notify, mpsc,
         watch::{self, Receiver},
     },
 };
 use veilid_core::{
-    VeilidAppMessage, VeilidRouteChange, VeilidStateAttachment, VeilidStateNetwork, VeilidUpdate,
+    RecordKey, ValueSubkeyRangeSet, VeilidAppMessage, VeilidRouteChange, VeilidStateAttachment,
+    VeilidStateNetwork, VeilidUpdate, VeilidValueChange,
 };
 
 use crate::{
@@ -26,7 +30,9 @@ use crate::{
     helpers::{spawn, store_lock::recover_poison},
     nonfatal,
     session::epoch::SessionGuard,
-    sync::{NETWORK_CHANGED, pending_ops::retry_all_dead_letters, queue as sync_queue},
+    sync::{
+        NETWORK_CHANGED, pending_ops::schedule_dead_letter_reconnect_retries, queue as sync_queue,
+    },
     user::{
         watch_manager,
         watcher::{
@@ -49,6 +55,9 @@ struct UpdateIngress {
     route_change_tx: mpsc::Sender<VeilidRouteChange>,
     attachment_tx: watch::Sender<Option<VeilidStateAttachment>>,
     network_tx: watch::Sender<Option<VeilidStateNetwork>>,
+    /// Per-record-key `ValueChange` coalescing mailboxes (one worker per key).
+    value_mailboxes: Arc<Mutex<HashMap<Arc<str>, Arc<KeyMailbox>>>>,
+    value_mailbox_closed: Arc<AtomicBool>,
 }
 
 impl UpdateIngress {
@@ -71,12 +80,21 @@ impl UpdateIngress {
             route_change_tx,
             attachment_tx,
             network_tx,
+            value_mailboxes: Arc::new(Mutex::new(HashMap::new())),
+            value_mailbox_closed: Arc::new(AtomicBool::new(false)),
         })
     }
 
     fn shutdown(&self) {
         if self.closed.swap(true, Ordering::AcqRel) {
             return;
+        }
+        self.value_mailbox_closed.store(true, Ordering::Release);
+        {
+            let mailboxes = recover_poison(self.value_mailboxes.lock());
+            for mailbox in mailboxes.values() {
+                mailbox.notify.notify_one();
+            }
         }
         let _ = self.shutdown_tx.send(true);
     }
@@ -103,12 +121,7 @@ impl UpdateIngress {
                     change.count,
                     change.value.is_some(),
                 );
-                let guard = SessionGuard::capture();
-                spawn(async move {
-                    if guard.is_current() {
-                        handle_dht_change(Arc::from(change.key.to_string().as_str()), change).await;
-                    }
-                });
+                self.enqueue_value_change(change);
             }
             VeilidUpdate::RouteChange(change) => {
                 try_send_or_warn(&self.route_change_tx, *change, "route change");
@@ -119,6 +132,170 @@ impl UpdateIngress {
             VeilidUpdate::Shutdown => self.shutdown(),
             VeilidUpdate::Log(_) | VeilidUpdate::AppCall(_) | VeilidUpdate::Config(_) => {}
         }
+    }
+    /// Coalesces one `ValueChange` into its record key's mailbox: dirty
+    /// subkeys union into the in-flight batch and exactly one worker per
+    /// key drains batches (see `spawn_value_worker`). The final dirty set
+    /// is never dropped (session change aside), so subscribe-then-snapshot
+    /// semantics of the watch layer are preserved.
+    fn enqueue_value_change(&self, change: Box<VeilidValueChange>) {
+        let key: Arc<str> = Arc::from(change.key.to_string().as_str());
+        let mailbox = {
+            let mut mailboxes = recover_poison(self.value_mailboxes.lock());
+            mailboxes
+                .entry(key.clone())
+                .or_insert_with(KeyMailbox::new)
+                .clone()
+        };
+        let empty_subkeys = change.subkeys.is_empty();
+        let count_zero = change.count == 0;
+        {
+            let mut batch = recover_poison(mailbox.state.lock());
+            batch.guard = SessionGuard::capture();
+            if batch.events == 0 {
+                batch.record_key = Some(change.key.clone());
+                batch.subkeys = change.subkeys.clone();
+                batch.single = Some(change);
+            } else {
+                batch.subkeys = batch.subkeys.union(&change.subkeys);
+                batch.single = None;
+            }
+            batch.saw_empty = batch.saw_empty || empty_subkeys;
+            batch.saw_count_zero = batch.saw_count_zero || count_zero;
+            batch.events = batch.events.saturating_add(1);
+        }
+        if !mailbox.running.swap(true, Ordering::AcqRel) {
+            spawn_value_worker(
+                key,
+                mailbox.clone(),
+                self.value_mailboxes.clone(),
+                self.value_mailbox_closed.clone(),
+            );
+        }
+        mailbox.notify.notify_one();
+    }
+}
+
+// ── ValueChange coalescing mailbox ───────────────────────────────────────────
+
+/// One coalescing mailbox per watched record key.
+struct KeyMailbox {
+    state: Mutex<ValueBatch>,
+    notify: Notify,
+    running: AtomicBool,
+}
+
+impl KeyMailbox {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(ValueBatch::default()),
+            notify: Notify::new(),
+            running: AtomicBool::new(false),
+        })
+    }
+}
+
+/// Dirty accumulator for one burst on one record key.
+///
+/// `single` keeps the verbatim change when the burst holds exactly one
+/// event, so the delivered-value fast path (pushed value keyed by the
+/// first subkey) survives the common isolated-arrival case untouched; a
+/// multi-event burst drops it and dispatches the union with `value: None`
+/// (consumers then read the changed subkeys back, never wrong-subkey bytes).
+struct ValueBatch {
+    guard: SessionGuard,
+    record_key: Option<RecordKey>,
+    subkeys: ValueSubkeyRangeSet,
+    saw_empty: bool,
+    saw_count_zero: bool,
+    events: u32,
+    single: Option<Box<VeilidValueChange>>,
+}
+
+impl Default for ValueBatch {
+    fn default() -> Self {
+        Self {
+            guard: SessionGuard::capture(),
+            record_key: None,
+            subkeys: ValueSubkeyRangeSet::new(),
+            saw_empty: false,
+            saw_count_zero: false,
+            events: 0,
+            single: None,
+        }
+    }
+}
+
+type MailboxRegistry = Arc<Mutex<HashMap<Arc<str>, Arc<KeyMailbox>>>>;
+
+/// One worker per record key: drains the dirty batch, dispatches it once
+/// (events arriving mid-dispatch accumulate into the next batch), and exits
+/// only on ingress shutdown, deregistering itself. Cancellation across
+/// sessions is the batch's `SessionGuard`: a stale batch is dropped whole,
+/// matching the previous per-event guard check.
+fn spawn_value_worker(
+    key: Arc<str>,
+    mailbox: Arc<KeyMailbox>,
+    registry: MailboxRegistry,
+    closed: Arc<AtomicBool>,
+) {
+    spawn(async move {
+        loop {
+            mailbox.notify.notified().await;
+            if closed.load(Ordering::Acquire) {
+                break;
+            }
+            let batch = {
+                let mut state = recover_poison(mailbox.state.lock());
+                std::mem::replace(&mut *state, ValueBatch::default())
+            };
+            if batch.events == 0 || !batch.guard.is_current() {
+                continue;
+            }
+            dispatch_value_batch(&key, batch).await;
+        }
+        mailbox.running.store(false, Ordering::Release);
+        let mut mailboxes = recover_poison(registry.lock());
+        if mailboxes
+            .get(&key)
+            .is_some_and(|candidate| Arc::ptr_eq(candidate, &mailbox))
+        {
+            mailboxes.remove(&key);
+        }
+    });
+}
+
+/// Dispatches one drained batch: the verbatim change for a lone event;
+/// otherwise the empty-scope forced event (if any empty-subkey event was
+/// coalesced) plus the unioned subkeys with no delivered value.
+async fn dispatch_value_batch(key: &Arc<str>, batch: ValueBatch) {
+    if batch.events == 1
+        && let Some(single) = batch.single
+    {
+        handle_dht_change(key.clone(), single).await;
+        return;
+    }
+    let Some(record_key) = batch.record_key else {
+        return;
+    };
+    let count = u32::from(!batch.saw_count_zero);
+    if batch.saw_empty {
+        let empty: Box<VeilidValueChange> = Box::new(VeilidValueChange {
+            key: record_key.clone(),
+            subkeys: ValueSubkeyRangeSet::new(),
+            count,
+            value: None,
+        });
+        handle_dht_change(key.clone(), empty).await;
+    }
+    if !batch.subkeys.is_empty() {
+        let merged: Box<VeilidValueChange> = Box::new(VeilidValueChange {
+            key: record_key,
+            subkeys: batch.subkeys,
+            count,
+            value: None,
+        });
+        handle_dht_change(key.clone(), merged).await;
     }
 }
 
@@ -279,7 +456,7 @@ static LAST_NETWORK_SNAPSHOT: AtomicU64 = AtomicU64::new(u64::MAX);
 //
 // A whole module so a release build pays nothing — not even the address
 // classifier or its imports. What it says, and what it cannot say, is recorded
-// in docs/device-testing.md § "Local network".
+// in docs/device-testing.md < "Local network".
 
 #[cfg(any(debug_assertions, feature = "e2e-seams"))]
 mod locality_seam {
@@ -443,11 +620,14 @@ async fn handle_attachment(attachment: VeilidStateAttachment) {
     // whose pin failed were never registered with core, so retry them after
     // reconnect; an incomplete startup still uses the full-resync retry.
     if now_dht_ready && !was_dht_ready {
-        // App-semantic retries core can't know about.
+        // App-semantic retries core can't know about. Dead letters are
+        // re-enqueued with staggered `scheduled_at` backoff through the
+        // wake scheduler (bounded per-edge execution burst), not replayed
+        // instantly and unbounded.
         nonfatal!(
             "veilid.core.updates",
-            "Failed to retry dead-lettered ops on reconnect",
-            retry_all_dead_letters().await
+            "Failed to schedule dead-lettered ops for reconnect retry",
+            schedule_dead_letter_reconnect_retries().await
         );
         sync_queue::get_sync_queue().notify_enqueue();
         // Publish only on the edge: churn here would invalidate routes

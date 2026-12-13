@@ -48,6 +48,8 @@ use crate::platform::with_autorelease_pool;
 #[cfg(any(target_os = "ios", target_os = "macos", target_os = "android"))]
 use crate::storage::background_errors::report_nonfatal;
 use crate::{helpers::spawn_blocking, platform::native_call};
+/// Native-bridge context name for biometric calls (error-reporting scope).
+const BIOMETRIC_AUTH_CONTEXT: &str = "user.crypto.biometric";
 #[cfg(target_os = "windows")]
 use windows::{
     Security::Credentials::UI::{
@@ -93,7 +95,7 @@ fn authenticate_sync(reason: &str) -> bool {
 fn new_plugin() -> Result<BiometricPlugin, String> {
     #[cfg(target_os = "android")]
     {
-        load_activity_plugin("com.debanjanbasu.po.BiometricPlugin", "BiometricPlugin")
+        load_activity_plugin(crate::config::app::BIOMETRIC_JNI_CLASS, "BiometricPlugin")
             .map(BiometricPlugin::from_global_ref)
     }
     #[cfg(any(target_os = "ios", target_os = "macos"))]
@@ -111,7 +113,7 @@ fn new_plugin() -> Result<BiometricPlugin, String> {
 fn plugin_can_check(plugin: &BiometricPlugin) -> bool {
     native_call(
         with_autorelease_pool(|| canCheck(plugin)),
-        "user.crypto.biometric",
+        BIOMETRIC_AUTH_CONTEXT,
         "Biometric availability bridge failed",
     )
     .is_some_and(|s| s.trim().eq_ignore_ascii_case("true"))
@@ -121,7 +123,7 @@ fn plugin_can_check(plugin: &BiometricPlugin) -> bool {
 fn plugin_authenticate(plugin: &BiometricPlugin, reason: &str) -> bool {
     native_call(
         with_autorelease_pool(|| authenticate(plugin, reason.to_owned())),
-        "user.crypto.biometric",
+        BIOMETRIC_AUTH_CONTEXT,
         "Biometric authentication bridge failed",
     )
     .is_some_and(|s| s.trim().eq_ignore_ascii_case("true"))
@@ -136,7 +138,7 @@ fn can_check_impl() -> bool {
 fn authenticate_sync(reason: &str) -> bool {
     let Ok(plugin) = new_plugin() else {
         report_nonfatal(
-            "user.crypto.biometric",
+            BIOMETRIC_AUTH_CONTEXT,
             "Biometric plugin unavailable",
             "plugin init failed",
         );
@@ -171,7 +173,8 @@ const fn authenticate_sync(_: &str) -> bool {
     target_os = "android",
     target_os = "windows"
 ))]
-const CAN_CHECK_CACHE_TTL: Duration = Duration::from_secs(30);
+const CAN_CHECK_CACHE_TTL: Duration =
+    Duration::from_secs(crate::config::ui::BIOMETRIC_AVAILABILITY_CACHE_SECS);
 
 #[cfg(any(
     target_os = "ios",
@@ -227,7 +230,7 @@ pub async fn authenticate_async(reason: &str) -> bool {
     let reason = reason.to_owned();
     native_call(
         spawn_blocking(move || authenticate_sync(&reason)).await,
-        "user.crypto.biometric",
+        BIOMETRIC_AUTH_CONTEXT,
         "Biometric authentication failed",
     )
     .unwrap_or(false)

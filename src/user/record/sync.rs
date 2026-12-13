@@ -11,10 +11,9 @@ use std::{io, time::Duration};
 
 use crate::{
     config::{
-        dht::{IDENTITY_SYNC_TIMEOUT as DHT_IDENTITY_SYNC_TIMEOUT, WATCHER_ROUND_WAITS_MS},
+        dht::{DHT_IDENTITY_SYNC_TIMEOUT, WATCHER_ROUND_WAITS_MS},
         pairing::{
-            IDENTITY_SYNC_TIMEOUT as PAIRING_IDENTITY_SYNC_TIMEOUT, STALE_SOURCE_REPULL_WAITS_MS,
-            SYNC_ROUND_WAITS_MS,
+            PAIRING_IDENTITY_SYNC_TIMEOUT, STALE_SOURCE_REPULL_WAITS_MS, SYNC_ROUND_WAITS_MS,
         },
     },
     helpers::{

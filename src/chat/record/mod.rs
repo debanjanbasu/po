@@ -104,9 +104,15 @@ pub fn full_conversation_subkeys(member_count: usize) -> ValueSubkeyRangeSet {
 
 // ── Re-exports (preserve public API) ────────────────────────────────────
 
-pub use archive_backfill::{load_archive_chain, spawn_archive_backfill};
+pub use archive_backfill::{
+    archive_backfill_pending, backfill_archives_from_heads, load_archive_chain,
+    mark_archive_pending, spawn_archive_backfill, take_archive_pending,
+};
 pub use bootstrap::{bootstrap_conversation_dht, build_local_conversation};
-pub use catchup::{arm_and_catch_up, sweep_advanced_conversations, sweep_rearmed_conversation};
+pub use catchup::{
+    apply_dynamic_watch_scope, arm_and_catch_up, sweep_advanced_conversations,
+    sweep_rearmed_conversation,
+};
 pub use feed_sync::{load_roster, sync_conv_feed};
 pub use hydrate_all::{HYDRATION_LOAD_FAILED_KEY, hydrate_all_conversations};
 pub(in crate::chat) use hydration::decode_automerge;

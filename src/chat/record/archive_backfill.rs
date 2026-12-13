@@ -1,7 +1,13 @@
 //! Session-scoped archive backfill: walks per-member archive chains to reconstruct
-//! history with unbounded fan-out (`spawn_archive_backfill`/`load_archive_chain`).
+//! history with bounded fan-out (`spawn_archive_backfill`/`load_archive_chain`).
+//! Archives load lazily on window growth (F5): heads-only paths mark the
+//! conversation pending here and `backfill_archives_from_heads` fills it in
+//! when the user scrolls up.
 
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    sync::{Arc, LazyLock, Mutex},
+};
 
 use anyhow::{Context, Error, Result, anyhow, bail, ensure};
 use veilid_core::{KeyPair, SharedSecret};
@@ -16,7 +22,9 @@ use crate::{
         storage,
     },
     config,
-    helpers::{concurrency::map_concurrent, spawn_blocking},
+    helpers::{
+        concurrency::map_concurrent_with_budget, spawn_blocking, store_lock::recover_poison,
+    },
     session::epoch as session,
     storage::{automerge::from_automerge_or_rescue, background_errors::report_nonfatal},
     user::ctx::UserCtx,
@@ -24,6 +32,63 @@ use crate::{
 };
 
 use super::hydration::decode_page_messages;
+
+/// In-flight archive chains/pages at once. Each future holds a page's bytes,
+/// so fan-out is budgeted (F5) unlike the small RPC fan-outs elsewhere.
+const ARCHIVE_FANOUT_BUDGET: usize = 4;
+
+static PENDING_ARCHIVE_BACKFILL: LazyLock<Mutex<HashSet<Arc<str>>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Records that a conversation's archive history is not loaded yet.
+/// Heads-only hydration (pairing, catch-up discovery, cold-open) marks here;
+/// nothing fetches archive bytes until window growth consumes the mark.
+pub fn mark_archive_pending(manifest_key_str: &str) {
+    recover_poison(PENDING_ARCHIVE_BACKFILL.lock()).insert(Arc::from(manifest_key_str));
+}
+
+pub fn archive_backfill_pending(manifest_key_str: &str) -> bool {
+    recover_poison(PENDING_ARCHIVE_BACKFILL.lock()).contains(manifest_key_str)
+}
+
+/// Consumes the pending mark, returning whether one was present.
+pub fn take_archive_pending(manifest_key_str: &str) -> bool {
+    recover_poison(PENDING_ARCHIVE_BACKFILL.lock()).remove(manifest_key_str)
+}
+
+/// Loads a conversation's archives on demand (window growth): re-derives
+/// member feed metas via a heads-only hydration, then walks the chains and
+/// merges. Returns whether any archive messages merged.
+pub async fn backfill_archives_from_heads(
+    ctx: &UserCtx,
+    manifest_key_str: &str,
+    guard: session::SessionGuard,
+) -> Result<bool> {
+    let manifest_key = parse_record_key(manifest_key_str)?;
+    let hydrated = super::hydrate_conversation(
+        ctx,
+        &manifest_key,
+        manifest_key_str,
+        super::HydrationScope::HeadsOnly,
+        guard,
+    )
+    .await?;
+    let has_archives = hydrated.feed_metas.iter().any(|meta| {
+        meta.as_ref()
+            .is_some_and(|meta| !meta.archive_root_key.is_empty())
+    });
+    if !has_archives {
+        return Ok(false);
+    }
+    backfill_conversation_archives(
+        ctx,
+        manifest_key_str,
+        hydrated.feed_metas,
+        hydrated.conv.conv_secret(),
+        guard,
+    )
+    .await
+}
 
 pub(super) async fn load_archive_messages(
     manifest_key_str: &str,
@@ -54,7 +119,7 @@ pub(super) async fn load_archive_messages(
     // Unbounded: every member's archive chain is walked at once. The chain
     // walk holds only one page's bytes at a time, so the in-flight set is a
     // handful of DHT reads, not a heap multiple.
-    let results = map_concurrent(archive_targets, {
+    let results = map_concurrent_with_budget(archive_targets, ARCHIVE_FANOUT_BUDGET, {
         let secret = secret.clone();
         async move |(member_index, archive_key)| {
             let result = load_archive_chain(&archive_key, &secret).await;
@@ -218,20 +283,21 @@ pub async fn load_archive_chain(
                 // Unbounded: a page is a few KB, so walking the whole chain at
                 // once costs one DHT round trip per depth rather than a wave
                 // of them per depth.
-                let loaded_pages = map_concurrent(1..=index.page_count, {
-                    let key = key.clone();
-                    let secret = secret.clone();
-                    let current_key_str = current_key_str.clone();
-                    async move |subkey| {
-                        let page = store::load_structured(&key, subkey, &secret, false)
-                            .await?
-                            .with_context(|| {
-                                format!("Archive page {current_key_str}:{subkey} is missing")
-                            })?;
-                        Ok::<(u32, _), Error>((subkey, page))
-                    }
-                })
-                .await;
+                let loaded_pages =
+                    map_concurrent_with_budget(1..=index.page_count, ARCHIVE_FANOUT_BUDGET, {
+                        let key = key.clone();
+                        let secret = secret.clone();
+                        let current_key_str = current_key_str.clone();
+                        async move |subkey| {
+                            let page = store::load_structured(&key, subkey, &secret, false)
+                                .await?
+                                .with_context(|| {
+                                    format!("Archive page {current_key_str}:{subkey} is missing")
+                                })?;
+                            Ok::<(u32, _), Error>((subkey, page))
+                        }
+                    })
+                    .await;
                 let mut ordered_pages = loaded_pages.into_iter().collect::<Result<Vec<_>>>()?;
                 ordered_pages.sort_unstable_by_key(|(subkey, _)| *subkey);
                 let pages: Vec<_> = ordered_pages.into_iter().map(|(_, page)| page).collect();

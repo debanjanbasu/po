@@ -1,8 +1,9 @@
 //! Activity modal: overview, queue, dead-letter queue, and background tasks.
 
 use crate::{
-    components::shared::{FeedbackKind, FormFeedback, ModalDialog, use_modal_dialog_id},
-    global_state::network_status,
+    components::shared::{
+        ConfirmModal, FeedbackKind, FormFeedback, ModalDialog, use_modal_dialog_id,
+    },
     helpers::{async_utils::now_epoch_millis, capnp::capnp_u32},
     models::pending_operation::PendingOperation,
     nonfatal,
@@ -21,7 +22,7 @@ use tokio::join;
 
 use super::{
     ACTIVITY_MODAL_OPEN,
-    activity_bar::{classify_network, pairing_banner_text, share_sync_banner},
+    activity_bar::{pairing_banner_text, share_sync_banner},
     activity_panels::{ActivityStats, BackgroundErrorsPanel, BackgroundTasks},
     activity_timeline_row::{DeadLetterTimelineRow, PendingTimelineRow},
 };
@@ -30,6 +31,12 @@ use super::{
 pub fn ActivityModal() -> Element {
     let dialog_id = use_modal_dialog_id("activity-modal");
     let modal_open = use_memo(|| *ACTIVITY_MODAL_OPEN.read());
+    let dismiss_dialog_id = use_modal_dialog_id("activity-dlq-dismiss-dialog");
+    // Dismiss target awaiting confirmation: outer `Some` = dialog open,
+    // inner `None` = dismiss all, `Some(id)` = one row. Dismissal deletes
+    // the queued op with no retained payload, so confirm (not undo).
+    let mut pending_dismiss = use_signal(|| None::<Option<u64>>);
+    let mut dlq_busy = use_signal(|| false);
     let queue_data = use_resource(move || {
         let open = modal_open();
         if open {
@@ -80,47 +87,10 @@ pub fn ActivityModal() -> Element {
         Some(Ok((pending, dead_letter))) => (pending.as_slice(), dead_letter.as_slice()),
         None | Some(Err(_)) => (&[], &[]),
     };
-    let sync_processing = SYNC_STATUS.read().is_processing();
-    let (is_upgrading, upgrade_progress) = {
-        let upgrade = UPGRADE_STATUS.read();
-        (upgrade.is_upgrading(), upgrade.progress())
-    };
-    let (is_training, last_trained) = {
-        let training = TRAINING_STATUS.read();
-        (training.is_training(), training.last_trained())
-    };
-    let hydration_state = *HYDRATION_STATUS.read();
-    let is_hydrating = hydration_state.is_active();
-    let hydration_progress = hydration_state
-        .progress()
-        .map(|p| (p.completed, p.failed, p.total));
-
-    // While a pairing sync is running, its row subsumes the hydration row
-    // (conversation hydration is one of the pairing stages). The share side
-    // of a pairing (another device pulling from this one) reuses the row.
-    let pairing_label = pairing_banner_text(
-        PAIRING_SYNC_STATUS.read().stage,
-        hydration_progress.map(|(completed, _, total)| (completed, total)),
-    )
-    .or_else(|| share_sync_banner().map(|(text, _)| text));
-
     let pending_count = capnp_u32(pending_items.len());
     let dead_letter_count = capnp_u32(dl_items.len());
-    let (has_connectivity, network_detail, connection_text, network_icon) = {
-        let net = network_status().read();
-        let (_, connection_text, network_icon) = classify_network(&net);
-        (
-            net.has_connectivity(),
-            net.attached_detail(),
-            connection_text,
-            network_icon,
-        )
-    };
-    let has_background_activity =
-        is_upgrading || is_training || is_hydrating || pairing_label.is_some();
     let has_items = !pending_items.is_empty() || !dl_items.is_empty();
-    let has_background_errors = !BACKGROUND_ERRORS.read().is_empty();
-
+    let queue_failed = matches!(queue_state, Some(Err(_)));
     rsx! {
         ModalDialog {
             dialog_id,
@@ -131,15 +101,7 @@ pub fn ActivityModal() -> Element {
             close_button_label: "Close activity status",
             on_close: move |()| *ACTIVITY_MODAL_OPEN.write() = false,
 
-            ActivityStats {
-                network_icon,
-                connection_text,
-                pending_count,
-                processing: sync_processing && pending_count > 0,
-                has_connectivity,
-                dead_letter_count,
-                network_detail,
-            }
+            ActivityStats { pending_count, dead_letter_count }
 
             if queue_state.is_none() {
                 div { class: "mb-4 text-sm text-base-content/60", "Loading queue activity…" }
@@ -175,28 +137,27 @@ pub fn ActivityModal() -> Element {
                             div { class: "flex gap-1",
                                 button {
                                     class: "btn btn-xs btn-secondary",
+                                    disabled: dlq_busy(),
                                     onclick: move |_| {
+                                        if *dlq_busy.peek() {
+                                            return;
+                                        }
+                                        dlq_busy.set(true);
                                         spawn(async move {
                                             nonfatal!(
                                                 "components.activity_modal",
                                                 "Failed to retry all dead-letter ops",
                                                 pending_ops::retry_all_dead_letters().await
                                             );
+                                            dlq_busy.set(false);
                                         });
                                     },
-                                    "Retry all"
+                                    if dlq_busy() { "Retrying…" } else { "Retry all" }
                                 }
                                 button {
                                     class: "btn btn-xs btn-ghost",
-                                    onclick: move |_| {
-                                        spawn(async move {
-                                            nonfatal!(
-                                                "components.activity_modal",
-                                                "Failed to dismiss all dead-letter ops",
-                                                pending_ops::dismiss_all_dead_letters().await
-                                            );
-                                        });
-                                    },
+                                    disabled: dlq_busy(),
+                                    onclick: move |_| pending_dismiss.set(Some(None)),
                                     "Dismiss all"
                                 }
                             }
@@ -213,6 +174,9 @@ pub fn ActivityModal() -> Element {
                                             created_at: op.created_at,
                                             last_error: op.last_error.clone(),
                                             now_ms,
+                                            on_dismiss_request: move |id: u64| {
+                                                pending_dismiss.set(Some(Some(id)));
+                                            },
                                         }
                                     }
                                 }
@@ -222,28 +186,80 @@ pub fn ActivityModal() -> Element {
                 }
             }
 
-            if has_background_activity || last_trained.is_some_and(|_| !is_training) {
-                BackgroundTasks {
-                    training_active: is_training,
-                    upgrading: is_upgrading,
-                    upgrade_progress,
-                    last_trained: last_trained.filter(|_| !is_training),
-                    hydrating: is_hydrating && pairing_label.is_none(),
-                    hydration_progress,
-                    pairing_label,
+            BackgroundTasks {}
+            BackgroundErrorsPanel {}
+            QueueEmptyState { has_items, loaded, queue_failed }
+            if pending_dismiss().is_some() {
+                ConfirmModal {
+                    dialog_id: dismiss_dialog_id,
+                    title: "Dismiss failed operations?",
+                    title_class: "text-error",
+                    confirm_label: "Dismiss",
+                    confirm_class: "btn-error",
+                    confirm_disabled: dlq_busy(),
+                    close_disabled: dlq_busy(),
+                    on_close: move |()| pending_dismiss.set(None),
+                    on_confirm: move |()| {
+                        let target = *pending_dismiss.peek();
+                        if target.is_none() || *dlq_busy.peek() {
+                            return;
+                        }
+                        pending_dismiss.set(None);
+                        dlq_busy.set(true);
+                        spawn(async move {
+                            match target {
+                                Some(Some(id)) => {
+                                    nonfatal!(
+                                        "components.activity_modal",
+                                        "Failed to dismiss dead-letter operation",
+                                        pending_ops::dismiss_from_dead_letter(id).await
+                                    );
+                                }
+                                Some(None) => {
+                                    nonfatal!(
+                                        "components.activity_modal",
+                                        "Failed to dismiss all dead-letter ops",
+                                        pending_ops::dismiss_all_dead_letters().await
+                                    );
+                                }
+                                None => {}
+                            }
+                            dlq_busy.set(false);
+                        });
+                    },
+                    p { class: "py-1",
+                        "Dismissed operations are removed from the queue permanently "
+                        "and cannot be restored from here."
+                    }
                 }
             }
+        }
+    }
+}
 
-            if has_background_errors {
-                BackgroundErrorsPanel {}
-            }
+/// Whether any background task (upgrade/training/hydration/pairing) is
+/// active. Read only by [`QueueEmptyState`] so the modal root stays off
+/// these subscriptions.
+fn background_activity_active() -> bool {
+    UPGRADE_STATUS.read().is_upgrading()
+        || TRAINING_STATUS.read().is_training()
+        || HYDRATION_STATUS.read().is_active()
+        || pairing_banner_text(PAIRING_SYNC_STATUS.read().stage, None).is_some()
+        || share_sync_banner().is_some()
+}
 
-            if loaded && !matches!(queue_state, Some(Err(_))) && !has_items && !has_background_activity && !has_background_errors {
-                div { class: "text-center py-6 text-base-content/60",
-                    span { class: "icon-[line-md--confirm-circle-twotone] size-5 text-secondary" }
-                    p { class: "mt-2", "All clear — nothing in the queue" }
-                }
-            }
+/// All-clear empty state; subscribes to background globals itself.
+#[component]
+fn QueueEmptyState(has_items: bool, loaded: bool, queue_failed: bool) -> Element {
+    let has_background_errors = !BACKGROUND_ERRORS.read().is_empty();
+    if !loaded || queue_failed || has_items || has_background_errors || background_activity_active()
+    {
+        return rsx! {};
+    }
+    rsx! {
+        div { class: "text-center py-6 text-base-content/60",
+            span { class: "icon-[line-md--confirm-circle-twotone] size-5 text-secondary" }
+            p { class: "mt-2", "All clear — nothing in the queue" }
         }
     }
 }

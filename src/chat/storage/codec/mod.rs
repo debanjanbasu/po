@@ -15,7 +15,7 @@ use crate::{
 
 pub(super) mod unpack;
 
-pub(super) use unpack::unpack_local_conversation;
+pub(super) use unpack::{unpack_local_conversation, unpack_message_page};
 
 use super::{
     FEED_META_SCHEMA_VERSION, FEED_META_TYPE_NAME, KEY_RING_SCHEMA_VERSION, KEY_RING_TYPE_NAME,
@@ -123,7 +123,7 @@ pub(super) fn pack_feed_meta(meta: &ParticipantFeedMeta) -> Result<Vec<u8>> {
     })
 }
 
-fn pack_message_page_parts(
+pub(super) fn pack_message_page_parts(
     messages: &[FeedMessage],
     page_seq_start: u64,
     page_seq_end: u64,

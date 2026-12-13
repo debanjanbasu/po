@@ -2,10 +2,9 @@ use std::sync::OnceLock;
 
 use anyhow::{Context, Result};
 use dioxus::{logger::tracing::info, prelude::ReadableExt};
-use tokio::try_join;
 
 use crate::{
-    compression::{codec, samples},
+    compression::samples,
     global_state::{Theme, last_active_route, nav_bar_items, theme},
     helpers::spawn,
     models::app_state::AppState,
@@ -58,18 +57,13 @@ async fn run_local_init() -> Result<()> {
     device_id::device_label()
         .await
         .context("Ensure device label")?;
-    let ((), guest_theme) = try_join!(
-        async {
-            codec::reload_from_tablestore()
-                .await
-                .context("Reload compression dictionaries from table store")
-        },
-        async {
-            user::load_guest_theme_opt()
-                .await
-                .context("Load guest theme")
-        },
-    )?;
+    let guest_theme = user::load_guest_theme_opt()
+        .await
+        .context("Load guest theme")?;
+    // Compression dictionaries are NOT loaded here: the codec registry
+    // lazy-inits on first use (`get_or_try_init`), so the splash/restore
+    // path never waits on a TableDB dict read. Dict-sync/install sites
+    // still call `reload_from_tablestore` explicitly.
     if let Some(guest_theme_val) = guest_theme {
         let next = Theme::from_persisted(&guest_theme_val);
         let mut current = theme().write();

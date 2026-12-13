@@ -1,11 +1,11 @@
 //! Login-time conversation watch arming and catch-up sweep.
 //!
-//! The session — not the UI — owns conversation watches: every conversation
-//! in the `ConversationIndex` is watched from login to logout, so remote
-//! writes (other people's messages, and this account's writes from other
-//! devices) arrive as native `ValueChanged` events no matter which screen is
-//! open. Veilid keeps the watches honest — auto-renewal, reattach
-//! reconciliation, and missed-change delivery are native.
+//! The session owns conversation watches, tiered (F2/F4): the open
+//! conversation, every unread conversation, and the top-K most recent arm
+//! eagerly at login; the remainder arm on the deferred pass or when a
+//! nudge/sweep promotes them. Remote writes arrive as `ValueChanged` for
+//! watched conversations; unwatched ones are covered by
+//! `sweep_advanced_conversations` + nudges. Veilid keeps watches honest.
 //!
 //! Ordering is subscribe-then-snapshot: watches are armed first, then a
 //! one-shot sweep inspects each conversation (`DHTReportScope::SyncGet`,
@@ -14,8 +14,7 @@
 //! Anything written during the sweep is caught by the just-armed watches.
 
 use std::{
-    cmp::Reverse,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
 };
 
@@ -37,11 +36,14 @@ use crate::{
     models::pending_operation::{OpType, PendingOperation},
     session::epoch as session,
     storage::{background_errors::report_nonfatal, store_trait::load_local},
+    sync::pending_ops::{list_dead_letter, list_pending},
     user::ctx::UserCtx,
     veilid::{core::parse_record_key, store},
 };
 
-use super::{HydrationScope, full_conversation_subkeys, hydrate_conversation};
+use super::{
+    HydrationScope, full_conversation_subkeys, hydrate_conversation, mark_archive_pending,
+};
 
 /// Arms watches for every indexed conversation, hydrates any the local store
 /// doesn't know yet, then sweeps known ones for missed writes.
@@ -53,12 +55,39 @@ use super::{HydrationScope, full_conversation_subkeys, hydrate_conversation};
 /// function instead of two byte-identical wrappers.
 pub async fn arm_and_catch_up(sweep_all: bool) {
     if sweep_all {
-        reconcile_pending_local_work().await;
+        // F2: pending reconciliation is a serial storage scan — off the
+        // login critical path entirely. It runs deferred (queue-filtered,
+        // see below); watches arm and sweep without waiting for it.
+        session::spawn_session_scoped(reconcile_pending_local_work());
     }
     let Some((ctx, guard, sweep_keys)) = sync_watch_set(sweep_all).await else {
         return;
     };
     sweep_known(&ctx, guard, sweep_keys).await;
+}
+
+/// Message IDs already covered by queued/dead-letter `ConvFeedSync` ops,
+/// keyed by conversation. Reconcile only enqueues IDs missing here — the
+/// crash-between-commit-and-enqueue residue this pass exists for.
+async fn queued_conv_feed_ids() -> HashMap<String, HashSet<String>> {
+    let mut queued: HashMap<String, HashSet<String>> = HashMap::new();
+    let ops = list_pending().await.unwrap_or_default();
+    let dead = list_dead_letter().await.unwrap_or_default();
+    for op in ops.into_iter().chain(dead) {
+        if op.op_type != OpType::ConvFeedSync {
+            continue;
+        }
+        let Some(target) = op.target_key.clone() else {
+            continue;
+        };
+        if let Ok(ids) = op.conv_feed_message_ids() {
+            queued
+                .entry(target.to_string())
+                .or_default()
+                .extend(ids.map(str::to_owned));
+        }
+    }
+    queued
 }
 
 /// Re-queues durable local work whose process stopped between its local commit
@@ -68,6 +97,7 @@ async fn reconcile_pending_local_work() {
         return;
     };
     let guard = session::SessionGuard::capture();
+    let queued_ids = queued_conv_feed_ids().await;
 
     match storage::list_manifest_keys(&ctx.account_id).await {
         Ok(keys) => {
@@ -89,10 +119,14 @@ async fn reconcile_pending_local_work() {
                         continue;
                     }
                 };
+                let already_queued = queued_ids.get(&key);
                 let message_ids: Vec<_> = conv
                     .messages
                     .iter()
                     .filter(|message| message.status == MessageStatus::Pending)
+                    .filter(|message| {
+                        !already_queued.is_some_and(|ids| ids.contains(message.msg_id.as_ref()))
+                    })
                     .map(|message| message.msg_id.as_ref())
                     .collect();
                 if message_ids.is_empty() {
@@ -209,7 +243,7 @@ async fn sync_watch_set(sweep_all: bool) -> Option<(UserCtx, session::SessionGua
         return None;
     };
 
-    let desired = desired_watch_keys(&index);
+    let desired = desired_watch_keys(&index, sweep_all);
     let watched_before = manager::watched_conversation_keys();
 
     // Unwatch conversations that vanished from the index (deleted here or on
@@ -272,19 +306,78 @@ async fn sync_watch_set(sweep_all: bool) -> Option<(UserCtx, session::SessionGua
     Some((ctx, guard, sweep_keys))
 }
 
-/// Index keys to watch, capped at the most recently active
-/// `MAX_CONVERSATION_WATCHES` conversations.
-fn desired_watch_keys(index: &ConversationIndex) -> Vec<String> {
-    let mut entries: Vec<(&str, u64)> = index
+const fn watch_tier(open: bool, unread: u32) -> u8 {
+    if open {
+        0
+    } else if unread > 0 {
+        1
+    } else {
+        2
+    }
+}
+
+/// Dynamic watch scope (F4): `{open} ∪ {unread>0} ∪ {top-K recent}`, plus —
+/// when `include_deferred` — the remainder up to the
+/// `MAX_CONVERSATION_WATCHES` ceiling. Tier-then-recency order doubles as
+/// the eviction order: unwatched keys are always the coldest tail. Correctness
+/// for unwatched conversations relies on `sweep_advanced_conversations` +
+/// nudges, which re-arm through the index pull path.
+fn desired_watch_keys(index: &ConversationIndex, include_deferred: bool) -> Vec<String> {
+    let mut entries: Vec<(&str, u64, u8)> = index
         .conversations
         .values()
-        .map(|e| (e.conversation_record_key.as_str(), e.last_message_at))
+        .map(|e| {
+            (
+                e.conversation_record_key.as_str(),
+                e.last_message_at,
+                watch_tier(
+                    manager::is_open_conversation(&e.conversation_record_key),
+                    e.unread_count,
+                ),
+            )
+        })
         .collect();
-    if entries.len() > config::chat::MAX_CONVERSATION_WATCHES {
-        entries.sort_by_key(|&(_, last_message_at)| Reverse(last_message_at));
+    entries.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| b.1.cmp(&a.1)));
+    if include_deferred {
         entries.truncate(config::chat::MAX_CONVERSATION_WATCHES);
+    } else {
+        let mut by_recency: Vec<(&str, u64, u8)> = entries.clone();
+        by_recency.sort_by_key(|e| std::cmp::Reverse(e.1));
+        let top_k: HashSet<&str> = by_recency
+            .iter()
+            .take(config::chat::EAGER_WATCH_K)
+            .map(|e| e.0)
+            .collect();
+        entries.retain(|e| e.2 < 2 || top_k.contains(e.0));
     }
-    entries.into_iter().map(|(k, _)| k.to_owned()).collect()
+    entries.into_iter().map(|(k, _, _)| k.to_owned()).collect()
+}
+
+/// Route-exit eviction (F4): unwatch everything outside the eager scope.
+/// Called when a conversation view closes; the open conversation is tier 0,
+/// so it is never evicted from under the user.
+pub async fn apply_dynamic_watch_scope() {
+    let Some(ctx) = UserCtx::try_current() else {
+        return;
+    };
+    let guard = session::SessionGuard::capture();
+    let Ok(index) = load_local::<ConversationIndex>(ctx.account_id.as_bytes()).await else {
+        return;
+    };
+    if !guard.is_current() {
+        return;
+    }
+    let desired: HashSet<String> = desired_watch_keys(&index, false).into_iter().collect();
+    let evict: Vec<Arc<str>> = manager::watched_conversation_keys()
+        .into_iter()
+        .filter(|key| !desired.contains(key.as_ref()))
+        .collect();
+    concurrency::map_concurrent(evict, async |key: Arc<str>| {
+        if guard.is_current() {
+            manager::unwatch_conversation(&key).await;
+        }
+    })
+    .await;
 }
 
 /// Cold-hydrates conversations present in the index but absent (or key-less)
@@ -309,20 +402,23 @@ async fn hydrate_unknown(ctx: &UserCtx, guard: &session::SessionGuard, keys: Vec
             let Ok(manifest_key) = parse_record_key(&key) else {
                 return;
             };
-            if let Err(e) = hydrate_conversation(
+            match hydrate_conversation(
                 ctx,
                 &manifest_key,
                 &key,
-                HydrationScope::Full,
+                HydrationScope::HeadsOnly,
                 session_guard,
             )
             .await
             {
-                report_nonfatal(
-                    "chat.catchup",
-                    "Failed to hydrate conversation discovered in index",
-                    format!("{key}: {e:#}"),
-                );
+                Ok(_) => mark_archive_pending(&key),
+                Err(e) => {
+                    report_nonfatal(
+                        "chat.catchup",
+                        "Failed to hydrate conversation discovered in index",
+                        format!("{key}: {e:#}"),
+                    );
+                }
             }
         }
     })

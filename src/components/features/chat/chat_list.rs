@@ -2,13 +2,12 @@
 
 use dioxus::prelude::*;
 
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use crate::{
     chat::{
         AccountScoped,
         contact::{ChatContact, ContactList},
-        conversation::ConversationIndex,
         current_snapshot,
         invite::{PENDING_INVITES, accept_pending_invite_by_key, reject_pending_invite_by_key},
         session_flow::retry_pending_contact,
@@ -17,6 +16,7 @@ use crate::{
         AsyncButton, CenteredPage, FeedbackKind, FormFeedback, RetryButton,
         format_local_ymdhm_from_millis,
     },
+    global_state::{conversation_meta, network_status},
     router::Route,
     session::{
         epoch::{SessionGuard, spawn_session_scoped},
@@ -39,6 +39,10 @@ enum ContactFilter {
     Pending,
 }
 
+/// Chat-list filter lives in a global so back-navigation from a
+/// conversation (which remounts this page) keeps the user's selection.
+static CONTACT_FILTER: GlobalSignal<ContactFilter> = Signal::global(|| ContactFilter::All);
+
 fn matches_filter(contact: &ChatContact, filter: ContactFilter) -> bool {
     match filter {
         ContactFilter::All => true,
@@ -46,8 +50,6 @@ fn matches_filter(contact: &ChatContact, filter: ContactFilter) -> bool {
         ContactFilter::Pending => contact.conversation_record_key.is_empty(),
     }
 }
-
-type ConversationMetaLookup = Arc<HashMap<String, (Option<String>, u32)>>;
 
 struct AccountSnapshot<T> {
     account_id: Arc<str>,
@@ -76,7 +78,7 @@ fn ContactAvatar(display_name: Arc<str>) -> Element {
 /// Isolated pending-invites section so only this component subscribes to
 /// `PENDING_INVITES` — invite sync no longer re-renders the whole chat list.
 #[component]
-fn PendingInvites() -> Element {
+fn PendingInvites(on_accepted: EventHandler<Arc<str>>) -> Element {
     let mut invite_error_key = use_signal(|| None::<String>);
     let mut active_action = use_signal(|| None::<(String, bool)>);
     let account_id = use_memo(move || {
@@ -107,6 +109,9 @@ fn PendingInvites() -> Element {
                 report_nonfatal("chat.invite_ui", "Failed to update pending invite", error);
             }
             guard.commit(|| {
+                if accept && result.is_ok() {
+                    on_accepted.call(Arc::from(key.as_str()));
+                }
                 active_action.set(None);
                 if result.is_err() {
                     invite_error_key.set(Some(key));
@@ -185,6 +190,7 @@ fn PendingInvites() -> Element {
 #[component]
 fn PendingContactRow(
     contact: ChatContact,
+    auto_retry: bool,
     is_retrying: bool,
     any_retry_in_flight: bool,
     retry_failed: bool,
@@ -197,7 +203,13 @@ fn PendingContactRow(
             div { class: "flex-1 min-w-0",
                 p { class: "truncate", "{contact.display_name}" }
                 p { class: "text-base-content/70 truncate", "@{contact.username}" }
-                p { class: "text-xs text-base-content/70", "Conversation setup pending" }
+                p { class: "text-xs text-base-content/70",
+                    if auto_retry {
+                        "Conversation setup pending — retrying automatically"
+                    } else {
+                        "Conversation setup pending — will retry automatically when online"
+                    }
+                }
             }
             AsyncButton {
                 label: "Retry",
@@ -222,7 +234,7 @@ fn ActiveContactRow(
     display_name: Arc<str>,
     username: Arc<str>,
     conversation_key: Arc<str>,
-    preview: Option<String>,
+    preview: Option<Arc<str>>,
     unread: u32,
 ) -> Element {
     rsx! {
@@ -247,7 +259,7 @@ fn ActiveContactRow(
 
 /// Filter bar for the contact list (All / Active / Pending).
 #[component]
-fn ContactFilterBar(mut filter: Signal<ContactFilter>) -> Element {
+fn ContactFilterBar() -> Element {
     rsx! {
         div { class: "filter mb-3",
             input {
@@ -255,24 +267,24 @@ fn ContactFilterBar(mut filter: Signal<ContactFilter>) -> Element {
                 name: "contact-filter",
                 class: "btn btn-sm filter-reset",
                 "aria-label": "All",
-                checked: filter() == ContactFilter::All,
-                onchange: move |_| filter.set(ContactFilter::All),
+                checked: *CONTACT_FILTER.read() == ContactFilter::All,
+                onchange: move |_| *CONTACT_FILTER.write() = ContactFilter::All,
             }
             input {
                 r#type: "radio",
                 name: "contact-filter",
                 class: "btn btn-sm",
                 "aria-label": "Active",
-                checked: filter() == ContactFilter::Active,
-                onchange: move |_| filter.set(ContactFilter::Active),
+                checked: *CONTACT_FILTER.read() == ContactFilter::Active,
+                onchange: move |_| *CONTACT_FILTER.write() = ContactFilter::Active,
             }
             input {
                 r#type: "radio",
                 name: "contact-filter",
                 class: "btn btn-sm",
                 "aria-label": "Pending",
-                checked: filter() == ContactFilter::Pending,
-                onchange: move |_| filter.set(ContactFilter::Pending),
+                checked: *CONTACT_FILTER.read() == ContactFilter::Pending,
+                onchange: move |_| *CONTACT_FILTER.write() = ContactFilter::Pending,
             }
         }
     }
@@ -344,9 +356,12 @@ fn spawn_contact_retry(
 #[component]
 pub fn ChatList() -> Element {
     let mut show_add = use_signal(|| false);
-    let filter = use_signal(ContactFilter::default);
     let mut retrying_contact = use_signal(|| None::<Arc<str>>);
     let mut retry_error_key = use_signal(|| None::<Arc<str>>);
+    // Auto-navigate targets armed by a manual add / invite accept; consumed
+    // by the effect below once the record key lands in the contact list.
+    let mut pending_nav_dht = use_signal(|| None::<Arc<str>>);
+    let mut pending_nav_record = use_signal(|| None::<Arc<str>>);
 
     let account_id_memo = use_memo(move || {
         SESSION
@@ -358,6 +373,8 @@ pub fn ChatList() -> Element {
         account_id_memo();
         retrying_contact.set(None);
         retry_error_key.set(None);
+        pending_nav_dht.set(None);
+        pending_nav_record.set(None);
         show_add.set(false);
     });
     let retry_contact = Callback::new(move |contact: ChatContact| {
@@ -365,7 +382,6 @@ pub fn ChatList() -> Element {
     });
 
     let contacts_revision = use_model_revision::<ContactList>();
-    let conversations_revision = use_model_revision::<ConversationIndex>();
     let mut contacts_resource = use_resource(move || {
         contacts_revision();
         let account_id = account_id_memo();
@@ -390,97 +406,69 @@ pub fn ChatList() -> Element {
             Some(AccountSnapshot { account_id, data })
         }
     });
-    let mut conversations_resource = use_resource(move || {
-        conversations_revision();
-        let account_id = account_id_memo();
-        async move {
-            let account_id = account_id?;
-            let data = store_trait::load_local::<ConversationIndex>(account_id.as_bytes())
-                .await
-                .map(|index| {
-                    Arc::new(
-                        index
-                            .conversations
-                            .into_values()
-                            .map(|entry| {
-                                (
-                                    entry.conversation_record_key,
-                                    (
-                                        (!entry.last_message_preview.is_empty())
-                                            .then_some(entry.last_message_preview),
-                                        entry.unread_count,
-                                    ),
-                                )
-                            })
-                            .collect(),
-                    )
-                })
-                .map_err(|error| {
-                    report_nonfatal("chat.chat_list", "Failed to load conversations", error);
-                    "Conversations could not be loaded. Please try again."
-                });
-            Some(AccountSnapshot { account_id, data })
-        }
-    });
-
-    let filtered_contacts = use_memo(move || {
-        let active_filter = filter();
+    let all_contacts = use_memo(move || {
         current_snapshot(
             contacts_resource.read().as_ref().and_then(Option::as_ref),
             account_id_memo().as_ref(),
         )
         .and_then(|snapshot| snapshot.data.as_ref().ok())
-        .map_or_else(
-            || Arc::from([]),
-            |contacts| {
-                if active_filter == ContactFilter::All {
-                    Arc::clone(contacts)
-                } else {
-                    contacts
-                        .iter()
-                        .filter(|contact| matches_filter(contact, active_filter))
-                        .cloned()
-                        .collect::<Arc<[ChatContact]>>()
-                }
-            },
-        )
+        .map_or_else(|| Arc::from([]), Arc::clone)
     });
-    let conv_meta_lookup = use_memo(move || {
-        current_snapshot(
-            conversations_resource
-                .read()
-                .as_ref()
-                .and_then(Option::as_ref),
-            account_id_memo().as_ref(),
-        )
-        .and_then(|snapshot| snapshot.data.as_ref().ok())
-        .map_or_else(ConversationMetaLookup::default, Arc::clone)
+    let filtered_contacts = use_memo(move || {
+        let active_filter = *CONTACT_FILTER.read();
+        let contacts = all_contacts();
+        if active_filter == ContactFilter::All {
+            contacts
+        } else {
+            contacts
+                .iter()
+                .filter(|contact| matches_filter(contact, active_filter))
+                .cloned()
+                .collect::<Arc<[ChatContact]>>()
+        }
+    });
+    // C1: rows derive purely from the meta snapshot + contacts — no
+    // separate ConversationIndex resource, no manual reload on bumps.
+    let conv_meta = use_memo(|| conversation_meta().read().clone());
+    let net_online = use_memo(|| {
+        let status = network_status().read();
+        status.is_attached && status.has_connectivity()
     });
     let error = use_memo(move || {
         let account_id = account_id_memo();
-        let contacts_err = current_snapshot(
+        current_snapshot(
             contacts_resource.read().as_ref().and_then(Option::as_ref),
             account_id.as_ref(),
         )
         .and_then(|snapshot| snapshot.data.as_ref().err())
-        .copied();
-        contacts_err.or_else(|| {
-            current_snapshot(
-                conversations_resource
-                    .read()
-                    .as_ref()
-                    .and_then(Option::as_ref),
-                account_id.as_ref(),
-            )
-            .and_then(|snapshot| snapshot.data.as_ref().err())
-            .copied()
-        })
+        .copied()
     });
-    let loading = use_memo(move || {
-        *contacts_resource.state().read() == UseResourceState::Pending
-            || *conversations_resource.state().read() == UseResourceState::Pending
-    });
+    let loading = use_memo(move || *contacts_resource.state().read() == UseResourceState::Pending);
     let has_filtered_contacts = use_memo(move || !filtered_contacts.read().is_empty());
+    let nav = use_navigator();
+    use_effect(move || {
+        let contacts = all_contacts();
+        let dht = pending_nav_dht();
+        let record = pending_nav_record();
+        if dht.is_none() && record.is_none() {
+            return;
+        }
+        let landed = contacts.iter().find(|contact| {
+            !contact.conversation_record_key.is_empty()
+                && ((dht.as_ref().is_some_and(|d| *d == contact.dht_key))
+                    || (record
+                        .as_ref()
+                        .is_some_and(|r| *r == contact.conversation_record_key)))
+        });
+        if let Some(contact) = landed {
+            let key = contact.conversation_record_key.to_string();
+            pending_nav_dht.set(None);
+            pending_nav_record.set(None);
+            nav.replace(Route::ChatConversation {
+                conversation_key: key,
+            });
+        }
+    });
 
     rsx! {
         CenteredPage { contained: true,
@@ -507,7 +495,6 @@ pub fn ChatList() -> Element {
                         disabled: loading(),
                         onclick: move |()| {
                             contacts_resource.restart();
-                            conversations_resource.restart();
                         },
                     }
                 }
@@ -519,12 +506,19 @@ pub fn ChatList() -> Element {
                         on_close: move |()| {
                             show_add.set(false);
                         },
+                        on_added: move |dht_key: Arc<str>| {
+                            pending_nav_dht.set(Some(dht_key));
+                        },
                     }
                 }
 
-                PendingInvites {}
+                PendingInvites {
+                    on_accepted: move |record_key: Arc<str>| {
+                        pending_nav_record.set(Some(record_key));
+                    },
+                }
 
-                ContactFilterBar { filter }
+                ContactFilterBar {}
 
                 if loading() {
                     p { class: "sr-only", role: "status", "Loading saved chats..." }
@@ -534,7 +528,8 @@ pub fn ChatList() -> Element {
                     EmptyContacts {}
                 } else if has_filtered_contacts() {
                     {
-                        let conv_meta = conv_meta_lookup();
+                        let conv_meta = conv_meta();
+                        let auto_retry = net_online();
                         let retrying = retrying_contact.read();
                         let retry_err = retry_error_key.read();
                         rsx! {
@@ -543,13 +538,14 @@ pub fn ChatList() -> Element {
                                     {
                                         let conv_key = contact.conversation_record_key.as_ref();
                                         let meta = conv_meta.get(conv_key);
-                                        let preview = meta.and_then(|(p, _)| p.as_deref());
-                                        let unread = meta.map_or(0, |(_, u)| *u);
+                                        let preview = meta.and_then(|m| m.preview.clone());
+                                        let unread = meta.map_or(0, |m| m.unread);
                                         if conv_key.is_empty() {
                                             rsx! {
                                                 PendingContactRow {
                                                     key: "{contact.dht_key}",
                                                     contact: contact.clone(),
+                                                    auto_retry,
                                                     is_retrying: retrying.as_ref() == Some(&contact.dht_key),
                                                     any_retry_in_flight: retrying.is_some(),
                                                     retry_failed: retry_err.as_ref() == Some(&contact.dht_key),
@@ -563,7 +559,7 @@ pub fn ChatList() -> Element {
                                                     display_name: contact.display_name.clone(),
                                                     username: contact.username.clone(),
                                                     conversation_key: contact.conversation_record_key.clone(),
-                                                    preview: preview.map(str::to_owned),
+                                                    preview,
                                                     unread,
                                                 }
                                             }

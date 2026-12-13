@@ -19,7 +19,7 @@ Local-first, decentralized, peer-to-peer, reactive AI platform built with Rust +
 - Shared native QR scanning across pairing, contacts, and TOTP; Android uses Google Play Services Code Scanner (no app `CAMERA` permission), iOS uses VisionKit with an AVFoundation fallback
 - Local-first AI intent surface (deterministic, offline, no dispatch) plus local Calendar and Calls views
 
-Authenticated navigation defaults to Chat. Chat, TOTP, and Account are implemented; AI, Calendar, and Calls are local-only surfaces (no network, no remote calls).
+Authenticated navigation defaults to Chat. Chat, TOTP, and Account are implemented; AI is an unrouted local-only surface (deterministic, offline, no dispatch); Calendar and Calls are routed but hidden from the dock until their backing stores land.
 
 ---
 

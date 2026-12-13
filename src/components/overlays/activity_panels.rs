@@ -5,14 +5,19 @@ use std::fmt::Write;
 
 use crate::{
     components::shared::{format_compact_count, format_relative_time, format_uptime},
-    storage::background_errors::{
-        BACKGROUND_ERRORS, clear_background_errors, dismiss_background_error,
+    global_state::network_status,
+    storage::{
+        background_errors::{BACKGROUND_ERRORS, clear_background_errors, dismiss_background_error},
+        hydration_status::HYDRATION_STATUS,
+        pairing_sync_status::PAIRING_SYNC_STATUS,
+        sync_status::SYNC_STATUS,
+        training_status::TRAINING_STATUS,
+        upgrade_status::UPGRADE_STATUS,
     },
-    veilid::network::NetworkDetailLine,
 };
 use dioxus::prelude::*;
 
-use super::activity_bar::NetworkIcon;
+use super::activity_bar::{NetworkIcon, classify_network, pairing_banner_text, share_sync_banner};
 
 const fn network_indicator_class(network_icon: NetworkIcon) -> &'static str {
     match network_icon {
@@ -35,15 +40,15 @@ const fn network_value_class(network_icon: NetworkIcon) -> &'static str {
 }
 
 #[component]
-pub(super) fn ActivityStats(
-    network_icon: NetworkIcon,
-    connection_text: &'static str,
-    pending_count: u32,
-    processing: bool,
-    has_connectivity: bool,
-    dead_letter_count: u32,
-    network_detail: Option<NetworkDetailLine>,
-) -> Element {
+pub(super) fn ActivityStats(pending_count: u32, dead_letter_count: u32) -> Element {
+    // This panel subscribes to network + sync itself, so status ticks do
+    // not re-render the whole modal behind it.
+    let net = network_status().read();
+    let (_, connection_text, network_icon) = classify_network(&net);
+    let has_connectivity = net.has_connectivity();
+    let network_detail = net.attached_detail();
+    let processing = SYNC_STATUS.read().is_processing() && pending_count > 0;
+    drop(net);
     let detail_line = network_detail.map(|detail| {
         let mut line = String::new();
         let _write_result = write!(
@@ -112,18 +117,35 @@ fn TaskRow(icon_class: &'static str, children: Element) -> Element {
 }
 
 #[component]
-pub(super) fn BackgroundTasks(
-    training_active: bool,
-    upgrading: bool,
-    /// `(total, completed)` — total migration items and how many have finished.
-    upgrade_progress: (u64, u64),
-    last_trained: Option<u64>,
-    hydrating: bool,
-    /// `(completed, failed, total)` — hydration progress counters.
-    hydration_progress: Option<(u32, u32, u32)>,
-    /// Label describing an in-flight device-pairing sync stage.
-    pairing_label: Option<String>,
-) -> Element {
+pub(super) fn BackgroundTasks() -> Element {
+    // Owns the upgrade/training/hydration/pairing subscriptions so the
+    // modal root does not re-render on every background tick.
+    let upgrading = UPGRADE_STATUS.read().is_upgrading();
+    let upgrade_progress = UPGRADE_STATUS.read().progress();
+    let training_active = TRAINING_STATUS.read().is_training();
+    let last_trained = TRAINING_STATUS
+        .read()
+        .last_trained()
+        .filter(|_| !training_active);
+    let hydration_state = *HYDRATION_STATUS.read();
+    let is_hydrating = hydration_state.is_active();
+    let hydration_progress = hydration_state.progress();
+    // While a pairing sync is running, its row subsumes the hydration row
+    // (conversation hydration is one of the pairing stages).
+    let pairing_label = pairing_banner_text(
+        PAIRING_SYNC_STATUS.read().stage,
+        hydration_progress.map(|p| (p.completed, p.total)),
+    )
+    .or_else(|| share_sync_banner().map(|(text, _)| text));
+    let hydrating = is_hydrating && pairing_label.is_none();
+    if pairing_label.is_none()
+        && !hydrating
+        && !training_active
+        && !upgrading
+        && last_trained.is_none()
+    {
+        return rsx! {};
+    }
     let (total, completed) = upgrade_progress;
 
     rsx! {
@@ -136,11 +158,11 @@ pub(super) fn BackgroundTasks(
                     }
                 }
                 if hydrating {
-                    if let Some((h_completed, h_failed, h_total)) = hydration_progress {
+                    if let Some(hydration) = hydration_progress {
                         TaskRow { icon_class: "icon-[line-md--downloading-loop] text-primary",
-                            span { "Syncing history ({h_completed}/{h_total})…" }
-                            if h_failed > 0 {
-                                span { class: "badge badge-xs badge-error", "{h_failed} failed" }
+                            span { "Syncing history ({hydration.completed}/{hydration.total})…" }
+                            if hydration.failed > 0 {
+                                span { class: "badge badge-xs badge-error", "{hydration.failed} failed" }
                             }
                         }
                     }
@@ -168,6 +190,9 @@ pub(super) fn BackgroundTasks(
 #[component]
 pub(super) fn BackgroundErrorsPanel() -> Element {
     let errors = BACKGROUND_ERRORS.read();
+    if errors.is_empty() {
+        return rsx! {};
+    }
     rsx! {
         div { class: "mb-4",
             div { class: "mb-2 flex items-center justify-between",

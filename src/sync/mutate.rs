@@ -57,7 +57,9 @@ pub async fn mutate<T: CrdtModel, R>(
 
     if outcome.changed {
         // Save + enqueue the typed sync op in one step (the unified
-        // `persist_and_sync` path every CrdtModel shares).
+        // `persist_and_sync` path every CrdtModel shares). Enqueue is an
+        // O(1) in-memory-index delta plus one atomic TableDB batch, so the
+        // locks above are no longer held across full queue rescans.
         model.persist_and_sync(ctx).await?;
     }
 

@@ -40,12 +40,6 @@ pub fn mark_app_state_hydrated(guard: SessionGuard, saved_route: &str) {
     });
 }
 
-pub fn app_state_is_hydrated() -> bool {
-    ROUTE_RESTORED
-        .read()
-        .is_some_and(|state| state.guard.is_current())
-}
-
 pub fn route_is_restored() -> bool {
     ROUTE_RESTORED
         .read()

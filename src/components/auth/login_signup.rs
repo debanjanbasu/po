@@ -7,8 +7,7 @@ use crate::{
     components::{
         auth::{AdmissionUi, finalize_admission_ui},
         shared::{
-            AutoSubmitGate, CenteredPage, OrDividerLink, RetryButton, apply_form_input,
-            use_form_field_manual,
+            AutoSubmitGate, CenteredPage, RetryButton, apply_form_input, use_form_field_manual,
         },
     },
     platform::deep_link,
@@ -221,7 +220,7 @@ pub fn LoginSignup() -> Element {
 
     // Explicit submit is the only path that runs credential verification.
     // Typing only updates validation state; nothing here hashes on keystroke.
-    let mut submit_login = move || {
+    let submit_login = Callback::new(move |()| {
         if matches!(*SESSION.peek(), SessionPhase::Authenticated(_)) {
             return;
         }
@@ -236,7 +235,7 @@ pub fn LoginSignup() -> Element {
             status.set(None);
         }
         auth_attempt.call(attempt);
-    };
+    });
 
     use_effect(move || {
         // A pairing payload can arrive two ways: a deep link, or the harness
@@ -274,6 +273,11 @@ pub fn LoginSignup() -> Element {
                                 reset_signup_state(auth_attempt, signup_attempt, signup_error);
                             });
                         },
+                        onkeydown: move |ev: KeyboardEvent| {
+                            if ev.key() == Key::Named(NamedKey::Enter) {
+                                submit_login.call(());
+                            }
+                        },
                     }
                     p { class: "validator-hint", "3-256 characters" }
                 }
@@ -297,6 +301,11 @@ pub fn LoginSignup() -> Element {
                                     reset_signup_state(auth_attempt, signup_attempt, signup_error);
                                 });
                             },
+                            onkeydown: move |ev: KeyboardEvent| {
+                                if ev.key() == Key::Named(NamedKey::Enter) {
+                                    submit_login.call(());
+                                }
+                            },
                         }
                         p { class: "validator-hint", {password_rule_hint()} }
                     }
@@ -305,7 +314,7 @@ pub fn LoginSignup() -> Element {
                         id: "login-submit-button",
                         "aria-label": "Sign in",
                         disabled: auth_attempt.pending() || signup_attempt.pending(),
-                        onclick: move |_| submit_login(),
+                        onclick: move |_| submit_login.call(()),
                         span {
                             class: "icon-[line-md--login]",
                             "aria-hidden": "true",
@@ -349,14 +358,16 @@ pub fn LoginSignup() -> Element {
                         "Remember on this device"
                     }
                 }
-                AuthStatusMessage { status, on_retry: move |()| auth_gate.clear() }
+                AuthStatusMessage { status, on_retry: move |()| { auth_gate.clear(); submit_login.call(()); } }
                 if let Some(ref err) = *signup_error.read() {
                     p { class: "text-error mt-1", "{err}" }
                 }
-                OrDividerLink {
-                    href: "/pair",
-                    label: "Pair from another device",
-                    icon_class: "icon-[line-md--link]",
+                div { class: "divider opacity-60", "OR" }
+                Link {
+                    class: "btn btn-ghost w-full btn-sm",
+                    to: AuthRoute::Pairing,
+                    span { class: "icon-[line-md--link] size-4", "aria-hidden": "true" }
+                    "Pair from another device"
                 }
             }
         }

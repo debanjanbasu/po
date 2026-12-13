@@ -39,7 +39,7 @@ local save → enqueue (TableDB) → notify → drain loop → IdentityContext /
 | `src/components/overlays/activity_modal.rs` | Queue + dead-letter + background task detail surface |
 | `src/veilid/store/` | `with_record` / `with_record_timeout`, `WriteOutcome`, `reconcile_write` — DHT lifecycle + write-conflict semantics |
 | `src/user/record/` | Identity record CRUD, child record resolution, and pointer reconciliation |
-| `src/user/identity_watch.rs` | Session-pinned identity record + whole-record DHT watch |
+| `src/user/watcher/mod.rs` | Session-pinned identity record + whole-record DHT watch, child-record pull dispatch, startup-resync latch |
 | `src/user/pairing_beacon.rs` | Coarse pairing-progress beacon (identity subkey 9) |
 | `src/chat/record/mod.rs` | Conversation record facade + shared subkey helpers/constants |
 | `src/chat/record/bootstrap.rs` | Local conversation build + DHT bootstrap (`ConvRecordCreate`) |

@@ -565,8 +565,9 @@ fixes for threaded builds: the glue auto-init shim only runs on the main
 thread (upstream DioxusLabs/dioxus#6240) and asset symbol offsets handle the
 imported-memory layout (upstream #6241) — with both, `dx build` is
 warning-free, asset placeholders relocate (styled UI), and workers import
-without fetch errors. Remaining gaps: `connect-src` blocks veilid's bootstrap
-endpoints (pre-existing header gap, unrelated to threading), sporadic Firefox
+without fetch errors. `connect-src` is `wss:` + `https:` only (no plaintext
+`ws:`); veilid attaches over wss/WebTransport in-browser (Chromium-verified).
+Remaining gaps: sporadic Firefox
 worker-transport errors. wasm-opt runs via dx's managed pinned binaryen (the
 dev script provisions it); output size barely moves because wasm-bindgen and
 release codegen already compact the module. Native targets

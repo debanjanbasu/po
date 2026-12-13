@@ -11,8 +11,9 @@
 # own. The three headers below that would stop the app are why this file exists:
 #   * script-src needs 'wasm-unsafe-eval' — without it Chrome and Firefox refuse
 #     to compile the module;
-#   * connect-src needs wss: — a WebSocket is governed by connect-src, and
-#     without it Veilid gets no network;
+#   * connect-src needs wss: and https: — WebSockets/WebTransport are
+#     governed by connect-src, and without them Veilid gets no network.
+#     Plaintext ws: is deliberately absent: bootstrap must use wss:/https:.
 #   * camera must be allowed — `camera=()` somewhere up the chain kills the
 #     browser QR scanner.
 # COOP/COEP isolation pair: enables wasm worker threads (atomics + shared
@@ -35,4 +36,4 @@
   Permissions-Policy: camera=(self), microphone=(), geolocation=(), payment=(), usb=(), serial=(), interest-cohort=()
   Cross-Origin-Embedder-Policy: require-corp
   Cross-Origin-Opener-Policy: same-origin
-  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' wss:; base-uri 'self'; form-action 'none'; frame-ancestors 'none'; object-src 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' wss: https:; base-uri 'self'; form-action 'none'; frame-ancestors 'none'; object-src 'none'

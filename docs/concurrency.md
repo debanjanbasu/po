@@ -551,9 +551,11 @@ drops the fictional `Send` bounds that only compiled without `+atomics` —
 of bounding `E: Send + Sync`, and the spawn/deferred/interval APIs take
 `MaybeSend` (native `Send`, free on wasm). With the `.cargo/config.toml`
 `+atomics` flags and the COOP/COEP headers in `public/_headers`,
-`spawn_blocking` runs on a `tokio_with_wasm` worker pool on wasm (Argon2 and
-other CPU work off the main thread); native targets use tokio's multi-thread
-runtime. Poll fallbacks (`NETWORK_CHANGED` 5 s, hourly trainer/recompressor)
+`spawn_blocking` runs on a `tokio_with_wasm` worker pool when cross-origin
+isolated (Argon2 and other CPU work off the main thread; the crate falls back
+inline otherwise). Compile-verified for wasm32+atomics 2026-12-13; browser
+runtime check still pending. Native targets use tokio's multi-thread runtime.
+Poll fallbacks (`NETWORK_CHANGED` 5 s, hourly trainer/recompressor)
 are removed only after a publisher audit proves every replaceable wait has a
 `notify` source; backoff/TTL timers stay regardless.
 

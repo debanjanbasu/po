@@ -127,9 +127,12 @@ Key derivation takes no build-time secret, so release artifacts carry no
 provisioning state. CPU baselines in `.cargo/config.toml` apply to local release bundles too.
 
 Platform features: no default (requires `--platform web`, `--platform desktop`, or
-`--platform mobile`). `web` uses Dioxus web and Veilid `default-wasm`; `desktop`
-uses Dioxus desktop; `mobile` uses Dioxus mobile. The native target dependency
-enables Veilid `enable-crypto-vld0`, `rt-tokio`, and `backtrace` (including Tokio
+`--platform mobile`). `web` uses Dioxus web and Veilid 0.6 capabilities with
+B02T bootstrap only (explicit `enable-crypto-vld0`, `rt-wasm-bindgen`, WSS and
+WebTransport — no v0/v1 bootstrap answering); `desktop` uses Dioxus desktop;
+`mobile` uses Dioxus mobile. The native target dependency mirrors Veilid
+`default-tokio` minus v0/v1 answering (`enable-crypto-vld0`, `rt-tokio`,
+`debug-api`, `backtrace`, `app-lifecycle`, WSS, WebTransport; including Tokio
 for featureless rust-analyzer/Cargo tooling); this does not select a Dioxus
 renderer or make featureless app builds supported.
 Optional network features stay explicit: `aimd-dht` enables Veilid's experimental adaptive DHT byte gate, while `veilid-stats` emits periodic Veilid NDJSON performance counters. Neither belongs in normal builds without a measured reason.

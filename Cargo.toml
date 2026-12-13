@@ -98,7 +98,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 zstd = { version = "0.14", default-features = false, features = ["fat-lto", "zdict_builder", "zstdmt"] }
 # Rust tooling invokes Cargo without a platform feature; keep the native Veilid
 # runtime available so rust-analyzer/default `cargo check` remains usable.
-veilid-core = { git = "https://gitlab.com/debanjanbasu/veilid.git", branch = "0.6.0-pre", default-features = false, features = ["enable-crypto-vld0", "rt-tokio", "backtrace", "app-lifecycle", "enable-protocol-wss", "enable-protocol-webtransport"] }
+# Latest veilid 0.6 capabilities on every platform (B02T bootstrap only):
+# native mirrors default-tokio minus v0/v1 bootstrap answering; wasm mirrors
+# default-wasm minus v0/v1 (see the `web` feature below).
+veilid-core = { git = "https://gitlab.com/debanjanbasu/veilid.git", branch = "0.6.0-pre", default-features = false, features = ["enable-crypto-vld0", "rt-tokio", "debug-api", "backtrace", "app-lifecycle", "enable-protocol-wss", "enable-protocol-webtransport"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 v4l = "0.14"
@@ -188,7 +191,8 @@ default = []
 # Hot-reload/devtools for local `dx serve` only — never enabled by CI, release,
 # or a distributed build. `dx serve` runs pass `--features devtools`.
 devtools = ["dioxus/devtools"]
-web = ["dioxus/web", "veilid-core/default-wasm"]
+# B02T bootstrap exclusively (veilid 0.6): no v0/v1 bootstrap answering.
+web = ["dioxus/web", "veilid-core/enable-crypto-vld0", "veilid-core/rt-wasm-bindgen", "veilid-core/enable-protocol-wss", "veilid-core/enable-protocol-webtransport"]
 desktop = ["dioxus/desktop"]
 mobile = ["dioxus/mobile"]
 aimd-dht = ["veilid-core/aimd-dht"]

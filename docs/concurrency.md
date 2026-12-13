@@ -560,12 +560,15 @@ pool needs `'unsafe-eval'` and `worker-src blob:` in the CSP, and falls back
 inline when not cross-origin isolated). Verified in Chromium, Firefox, and
 WebKit via Playwright: `crossOriginIsolated` and `SharedArrayBuffer` in page
 and workers, worker `task_worker_entry_point` live, and the Argon2 credential
-check completes off the main thread. Known issues: dx's glue auto-init shim
-re-runs on worker import (one failed relative fetch per worker; fix proposed
-as DioxusLabs/dioxus#6239), the tailwind asset placeholder is not relocated
-by dx alpha (404, UI unstyled), wasm-opt falls back to the unoptimized module
-on threaded builds, and `connect-src` currently blocks veilid's bootstrap
-endpoints (pre-existing header gap, unrelated to threading). Native targets
+check completes off the main thread. The dx fork main carries two proper
+fixes for threaded builds: the glue auto-init shim only runs on the main
+thread (upstream DioxusLabs/dioxus#6240) and asset symbol offsets handle the
+imported-memory layout (upstream #6241) — with both, `dx build` is
+warning-free, asset placeholders relocate (styled UI), and workers import
+without fetch errors. Remaining gaps: `connect-src` blocks veilid's bootstrap
+endpoints (pre-existing header gap, unrelated to threading), sporadic Firefox
+worker-transport errors, and wasm-opt is not installed on the dev machine so
+`dx build` ships the unoptimized module. Native targets
 use tokio's multi-thread runtime. Poll fallbacks (`NETWORK_CHANGED` 5 s,
 hourly trainer/recompressor) are removed only after a publisher audit proves
 every replaceable wait has a `notify` source; backoff/TTL timers stay regardless.

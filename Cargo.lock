@@ -1842,7 +1842,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -4415,13 +4415,13 @@ dependencies = [
 
 [[package]]
 name = "openssl-macros"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a948666b637a0f465e8564c73e89d4dde00d72d4d473cc972f390fc3dcee7d9c"
+checksum = "69b95b14a57dba1226deefbd9a1199f14bd1e8fbe47f87166ce2af627c8f7842"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -6265,8 +6265,7 @@ dependencies = [
 [[package]]
 name = "tokio_with_wasm"
 version = "0.9.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e35b31edfd5e7d495878ca8d0942d346cfea65c6b3e4fbf53d2f2934c800cbe"
+source = "git+https://github.com/debanjanbasu/tokio-with-wasm?branch=fix-absolute-module-path#1ddc1ace76db3993d7951dcd7878e53d95dd78d3"
 dependencies = [
  "js-sys",
  "tokio",
@@ -6655,7 +6654,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 [[package]]
 name = "veilid-core"
 version = "0.5.8"
-source = "git+https://gitlab.com/debanjanbasu/veilid.git?branch=0.6.0-pre#fe7d134ea8122030dede411ed8769b75ccd94917"
+source = "git+https://gitlab.com/debanjanbasu/veilid.git?branch=0.6.0-pre#391d2e3f9db437c147fb4b7e18209b2ef3a80466"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -6722,7 +6721,7 @@ dependencies = [
 [[package]]
 name = "veilid-core-optimized"
 version = "0.5.8"
-source = "git+https://gitlab.com/debanjanbasu/veilid.git?branch=0.6.0-pre#fe7d134ea8122030dede411ed8769b75ccd94917"
+source = "git+https://gitlab.com/debanjanbasu/veilid.git?branch=0.6.0-pre#391d2e3f9db437c147fb4b7e18209b2ef3a80466"
 dependencies = [
  "argon2",
  "blake2",
@@ -6751,7 +6750,7 @@ dependencies = [
 [[package]]
 name = "veilid-tools"
 version = "0.5.8"
-source = "git+https://gitlab.com/debanjanbasu/veilid.git?branch=0.6.0-pre#fe7d134ea8122030dede411ed8769b75ccd94917"
+source = "git+https://gitlab.com/debanjanbasu/veilid.git?branch=0.6.0-pre#391d2e3f9db437c147fb4b7e18209b2ef3a80466"
 dependencies = [
  "android_logger",
  "async-lock",
@@ -7308,6 +7307,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b39de7c7fe78858b0144c50c3fc000bab3be17d5e9b85b1053871693c7f7415"
 
 [[package]]
+name = "windows-link"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
+
+[[package]]
 name = "windows-numerics"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7387,6 +7392,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
+dependencies = [
+ "windows-link 0.101.0",
 ]
 
 [[package]]

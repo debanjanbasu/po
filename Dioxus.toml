@@ -63,6 +63,7 @@ title = "po"
 level = "z"
 extra_features = [
     "--enable-simd",
+    "--enable-relaxed-simd",
     "--enable-multivalue",
     "--enable-tail-call",
     "--enable-sign-ext",

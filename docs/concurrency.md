@@ -545,19 +545,30 @@ pending-ops phase (`storage::sync_status::refresh_sync_status`). Waits on
 The boundary is also the wasm-worker seam: a future `DedicatedWorker` entrypoint
 installs a `MessagePort` sink instead of `GuiEventSink` and domain code is unchanged.
 
-Threaded wasm works (2026-12-13): the veilid `0.6.0-pre` fork fix (upstream MR)
-drops the fictional `Send` bounds that only compiled without `+atomics` —
-`PinBoxFuture` drops `Send` on wasm32, `to_io_error_other` stringifies instead
-of bounding `E: Send + Sync`, and the spawn/deferred/interval APIs take
-`MaybeSend` (native `Send`, free on wasm). With the `.cargo/config.toml`
-`+atomics` flags and the COOP/COEP headers in `public/_headers`,
-`spawn_blocking` runs on a `tokio_with_wasm` worker pool when cross-origin
-isolated (Argon2 and other CPU work off the main thread; the crate falls back
-inline otherwise). Compile-verified for wasm32+atomics 2026-12-13; browser
-runtime check still pending. Native targets use tokio's multi-thread runtime.
-Poll fallbacks (`NETWORK_CHANGED` 5 s, hourly trainer/recompressor)
-are removed only after a publisher audit proves every replaceable wait has a
-`notify` source; backoff/TTL timers stay regardless.
+Threaded wasm works (2026-12-13), browser-verified 2026-12-14: the veilid
+`0.6.0-pre` fork fix (upstream MR veilid/veilid!593) drops the fictional
+`Send` bounds that only compiled without `+atomics` — `PinBoxFuture` drops
+`Send` on wasm32, `to_io_error_other` stringifies instead of bounding
+`E: Send + Sync`, and the spawn/deferred/interval APIs take `MaybeSend`
+(native `Send`, free on wasm). Linking threaded wasm needs `--import-memory`
+plus `--export` of lld's synthetic TLS symbols (`__wasm_init_tls`,
+`__tls_base`, `__tls_size`, `__tls_align`) for wasm-bindgen's threading prep
+(dx passes `--keep-lld-exports`). With those flags and the COOP/COEP headers
+in `public/_headers`, `helpers::spawn_blocking` runs on a `tokio_with_wasm`
+worker pool (git fork branch, upstream PR cunarist/tokio-with-wasm#96; the
+pool needs `'unsafe-eval'` and `worker-src blob:` in the CSP, and falls back
+inline when not cross-origin isolated). Verified in Chromium, Firefox, and
+WebKit via Playwright: `crossOriginIsolated` and `SharedArrayBuffer` in page
+and workers, worker `task_worker_entry_point` live, and the Argon2 credential
+check completes off the main thread. Known issues: dx's glue auto-init shim
+re-runs on worker import (one failed relative fetch per worker; fix proposed
+as DioxusLabs/dioxus#6239), the tailwind asset placeholder is not relocated
+by dx alpha (404, UI unstyled), wasm-opt falls back to the unoptimized module
+on threaded builds, and `connect-src` currently blocks veilid's bootstrap
+endpoints (pre-existing header gap, unrelated to threading). Native targets
+use tokio's multi-thread runtime. Poll fallbacks (`NETWORK_CHANGED` 5 s,
+hourly trainer/recompressor) are removed only after a publisher audit proves
+every replaceable wait has a `notify` source; backoff/TTL timers stay regardless.
 
 A clock site is legitimate when no observable event can exist:
 

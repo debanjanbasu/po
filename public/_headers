@@ -20,6 +20,9 @@
 # subresources are same-origin/data:/blob:, so require-corp breaks none.
 # Pages served without this pair keep inline `spawn_blocking` (correct,
 # just main-thread).
+# script-src also needs 'unsafe-eval' (tokio_with_wasm bootstraps workers
+# via eval; Firefox's CSP wasm path ignores 'wasm-unsafe-eval'), and
+# worker-src needs blob: for the pool's blob workers.
 
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
@@ -32,4 +35,4 @@
   Permissions-Policy: camera=(self), microphone=(), geolocation=(), payment=(), usb=(), serial=(), interest-cohort=()
   Cross-Origin-Embedder-Policy: require-corp
   Cross-Origin-Opener-Policy: same-origin
-  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' wss:; base-uri 'self'; form-action 'none'; frame-ancestors 'none'; object-src 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' wss:; base-uri 'self'; form-action 'none'; frame-ancestors 'none'; object-src 'none'

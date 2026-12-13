@@ -454,36 +454,61 @@ async function rustSetup(): Promise<void> {
 
 // ── dx tooling: NO_DOWNLOADS discovery and CLI/app revision coupling ────────
 
-// The locked CLI's versions: wasm-bindgen comes from this repo's Cargo.lock,
-// binaryen and esbuild are pinned by packages/dx/src/{wasm_opt,esbuild}.rs.
-const BINARYEN_VERSION = '129';
+// The locked CLI's versions: wasm-bindgen comes from this repo's Cargo.lock;
+// esbuild is pinned by packages/dx/src/esbuild.rs. Binaryen (wasm-opt) is
+// deliberately unpinned: latest via the system package manager is fine.
 const ESBUILD_VERSION = '0.27.3';
 const wasmBindgenVersion = (): string => {
   const lockfile = readFileSync('Cargo.lock', 'utf8');
   return /name = "wasm-bindgen"\r?\nversion = "([^"]+)"/u.exec(lockfile)?.[1] ?? fail('Cargo.lock does not declare wasm-bindgen');
 };
 
-/** Download the pinned binaryen (wasm-opt) into dx's managed tools dir when
- *  missing, mirroring packages/dx/src/wasm_opt.rs's release URLs. dx itself
- *  only fetches it lazily during a web build (and silently ships the
- *  unoptimized module when that fails), so provision it up front instead. */
-async function ensureBinaryen(tools: string, done: (msg: string) => void) {
-  const dir = join(tools, `binaryen-${BINARYEN_VERSION}`);
-  const exe = join(dir, 'bin', executableName(os, 'wasm-opt'));
-  if (existsSync(exe)) return;
+/** Ensure a wasm-opt (binaryen) is available, always latest: an existing
+ *  managed copy, one already on PATH, the system package manager
+ *  (brew/apt/winget), or finally the latest GitHub release tarball extracted
+ *  into dx's managed tools dir. dx only fetches binaryen lazily during a web
+ *  build (and silently ships the unoptimized module when that fails), so
+ *  provision it up front instead. Returns the managed dir to put on PATH, or
+ *  null when relying on PATH lookup. */
+async function ensureWasmOpt(tools: string, done: (msg: string) => void) {
+  const exeName = executableName(os, 'wasm-opt');
+  const managedExe = existsSync(tools)
+    ? readdirSync(tools)
+        .filter((entry) => entry.startsWith('binaryen-'))
+        .map((entry) => join(tools, entry, 'bin', exeName))
+        .find((candidate) => existsSync(candidate))
+    : undefined;
+  if (managedExe) return dirname(dirname(managedExe));
+  if (await hasCommand('wasm-opt')) return null;
+  done('installing latest binaryen (wasm-opt) via system package manager');
+  if (os === 'darwin' && (await hasCommand('brew'))) {
+    await brewInstall(['install', 'binaryen']);
+  } else if (os === 'linux' && (await hasCommand('apt-get'))) {
+    const sudo = (await run('id', ['-u'], { quiet: true })).stdout.trim() === '0' ? [] : ['sudo', '-n'];
+    await runVisible('apt-get', [...sudo, 'install', '-y', 'binaryen']);
+  } else if (os === 'win32' && (await hasCommand('winget'))) {
+    await runVisible('winget', ['install', '--id', 'WebAssembly.Binaryen', '--exact', '--accept-source-agreements', '--accept-package-agreements']);
+  }
+  if (await hasCommand('wasm-opt')) return null;
   const arch = process.arch === 'arm64' ? 'arm64' : 'x86_64';
   const osName = os === 'darwin' ? 'macos' : os;
-  const url = `https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/binaryen-version_${BINARYEN_VERSION}-${arch}-${osName}.tar.gz`;
-  done(`installing binaryen ${BINARYEN_VERSION} (wasm-opt) from ${url}`);
+  const release = await (await fetch('https://api.github.com/repos/WebAssembly/binaryen/releases/latest', { headers: { 'User-Agent': 'dx-setup' }, signal: AbortSignal.timeout(60_000) })).json();
+  const asset = (release.assets ?? []).find((entry: { name: string }) => entry.name.includes(`${arch}-${osName}`) && entry.name.endsWith('.tar.gz'));
+  if (!asset) throw new Error('no binaryen release asset for this platform and no package manager provided one; install binaryen manually');
+  done(`downloading latest binaryen from ${asset.browser_download_url}`);
   const work = mkdtempSync(join(tmpdir(), 'dx-setup-'));
   try {
     const tarball = join(work, 'binaryen.tar.gz');
-    const download = await fetch(url, { signal: AbortSignal.timeout(300_000) });
-    if (!download.ok) throw new Error(`binaryen download failed: HTTP ${download.status} for ${url}`);
+    const download = await fetch(asset.browser_download_url, { signal: AbortSignal.timeout(300_000) });
+    if (!download.ok) throw new Error(`binaryen download failed: HTTP ${download.status}`);
     writeFileSync(tarball, Buffer.from(await download.arrayBuffer()));
     if ((await run('tar', ['-xzf', tarball, '-C', work])).status !== 0) throw new Error(`could not extract ${tarball}`);
+    const extracted = readdirSync(work).find((entry) => entry.startsWith('binaryen-version_'));
+    if (!extracted) throw new Error('binaryen tarball has unexpected layout');
     mkdirSync(tools, { recursive: true });
-    cpSync(join(work, `binaryen-version_${BINARYEN_VERSION}`), dir, { recursive: true });
+    const dir = join(tools, 'binaryen-latest');
+    cpSync(join(work, extracted), dir, { recursive: true });
+    return dir;
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
@@ -512,10 +537,11 @@ async function dxTooling(): Promise<void> {
   // (Windows requires the .exe because npm's shim is not one).
   const tools = join(dxHome(os, env, home), 'tools');
   const bindgen = join(tools, `wasm-bindgen-${wasmBindgenVersion()}`, executableName(os, 'wasm-bindgen'));
-  const wasmOpt = join(tools, `binaryen-${BINARYEN_VERSION}`, 'bin', executableName(os, 'wasm-opt'));
+  const wasmOptDir = await ensureWasmOpt(tools, done);
+  const wasmOpt = wasmOptDir ? join(wasmOptDir, 'bin', executableName(os, 'wasm-opt')) : (await run(os === 'win32' ? 'where' : 'which', ['wasm-opt'], { quiet: true })).stdout.trim().split('\n')[0].trim();
   const esbuild = join(tools, `esbuild-${ESBUILD_VERSION}`, executableName(os, 'esbuild'));
   const tailwind = tailwindBinary();
-  await ensureBinaryen(tools, done);
+
   assertNoDownloadsTools([bindgen, wasmOpt, esbuild, tailwind.bin]);
 
   const expected = wasmBindgenVersion();
@@ -524,10 +550,10 @@ async function dxTooling(): Promise<void> {
     throw new Error(`managed wasm-bindgen is ${bindgenReport ?? 'unreadable'} at ${bindgen}; Cargo.lock requires ${expected}`);
   }
 
-  dxToolDirs = [tailwind.dir, npmBin, join(tools, `wasm-bindgen-${expected}`), join(tools, `binaryen-${BINARYEN_VERSION}`), join(tools, `esbuild-${ESBUILD_VERSION}`)].filter(
+  dxToolDirs = [tailwind.dir, npmBin, join(tools, `wasm-bindgen-${expected}`), ...(wasmOptDir ? [wasmOptDir] : []), join(tools, `esbuild-${ESBUILD_VERSION}`)].filter(
     (dir, index, dirs) => dirs.indexOf(dir) === index,
   );
-  done(`NO_DOWNLOADS ready: tailwind ${env.TAILWIND_BIN !== undefined && env.TAILWIND_BIN !== '' ? tailwind.bin : 'npm'}, wasm-bindgen ${expected}, binaryen ${BINARYEN_VERSION}, esbuild ${ESBUILD_VERSION}`);
+  done(`NO_DOWNLOADS ready: tailwind ${env.TAILWIND_BIN !== undefined && env.TAILWIND_BIN !== '' ? tailwind.bin : 'npm'}, wasm-bindgen ${expected}, binaryen latest, esbuild ${ESBUILD_VERSION}`);
 }
 
 /** The Tailwind binary dx will `which()` under NO_DOWNLOADS: an explicit

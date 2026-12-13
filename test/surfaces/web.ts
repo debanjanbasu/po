@@ -138,8 +138,11 @@ async function serveStatic(root: string): Promise<{ port: number; close(): Promi
         const body = await readFile(path);
         res.writeHead(200, {
           'content-type': types[extname(path)] ?? 'application/octet-stream',
-          // COOP/COEP: veilid wasm may want shared memory; keep permissive-but-safe defaults.
+          // COOP/COEP: wasm threads need cross-origin isolation or the
+          // SharedArrayBuffer postMessage to workers throws. Matches
+          // public/_headers (production).
           'cross-origin-opener-policy': 'same-origin',
+          'cross-origin-embedder-policy': 'require-corp',
         });
         res.end(body);
       } catch (e) {

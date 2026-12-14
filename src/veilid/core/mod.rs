@@ -67,6 +67,17 @@ fn create_config() -> VeilidConfig {
         || APP_ID.to_string(),
         |instance| format!("{APP_ID}-{instance}"),
     );
+    // B02T bootstrap seeds: the official name plus a community bootstrap
+    // node over wss. The official hosts' TCP 5150 is unreachable from some
+    // networks (verified: connection timeouts), which otherwise leaves
+    // cold-start nodes with no seed peers; the community endpoint answers
+    // B02T requests over wss (verified: 101 upgrade). URL entries expand
+    // as themselves (one dial group); signed bootstrap payloads and DHT
+    // peer-info verification still authenticate everything learned.
+    config.network.routing_table.bootstrap = vec![
+        "bootstrap.veilid.net".to_string(),
+        "wss://moli-green.is/veilid-ws".to_string(),
+    ];
     // Seam builds take the same path as debug ones, and for the same reason:
     // the real protected store can raise an interactive keychain prompt, which
     // would stall an unattended harness run. `e2e-seams` is never enabled for a

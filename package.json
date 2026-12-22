@@ -29,7 +29,7 @@
     "astro": "^7.5.1",
     "daisyui": "^5.8.3",
     "oxlint": "^1.97.0",
-    "oxlint-tsgolint": "^7.0.2009",
+    "oxlint-tsgolint": "^7.1.2000",
     "playwright": "^1.66.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2"

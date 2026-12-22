@@ -32,7 +32,7 @@ dioxus = { git = "https://github.com/debanjanbasu/dioxus.git", branch = "main", 
 manganis = { git = "https://github.com/debanjanbasu/dioxus.git", branch = "main" }
 veilid-core = { git = "https://gitlab.com/debanjanbasu/veilid.git", branch = "0.6.0-pre", default-features = false, features = ["app-lifecycle"] }
 recapn = { git = "https://github.com/cloudflare/recapn" }
-automerge = "0.12"
+automerge = "0.13"
 autosurgeon = "0.14"
 # Deterministic scoped keypair derivation (same version veilid-core uses).
 ed25519-dalek = { version = "3", default-features = false, features = ["fast", "zeroize"] }
